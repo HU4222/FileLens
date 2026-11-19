@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    API 30 及以下的自动备份规则。
+    ai_secure.xml 里是 API Key 的 Keystore 密文，换机后无法解密，备份过去只会让用户困惑；
+    ai_settings.xml 与密钥配套，同样不迁移。API 31+ 的规则见 data_extraction_rules.xml。
+-->
+<full-backup-content>
+    <exclude domain="sharedpref" path="ai_secure.xml" />
+    <exclude domain="sharedpref" path="ai_settings.xml" />
+</full-backup-content>

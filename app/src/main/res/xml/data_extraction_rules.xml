@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+    API 31+ 的云备份 / 换机迁移规则。
+    sharedpref 全域排除：其中 ai_secure.xml 是 API Key 的 Keystore 密文（换机解不开），
+    ai_settings.xml 是与密钥配套的 AI 配置。其余域也一律不迁移。
+-->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="root" />

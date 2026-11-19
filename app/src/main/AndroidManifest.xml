@@ -3,7 +3,8 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <!-- 读取共享存储：Android 7~10 用 READ_EXTERNAL_STORAGE；11+ 用 MANAGE_EXTERNAL_STORAGE。
-         INTERNET 仅用于仅监听本机局域网的传输服务，不访问公网。 -->
+         INTERNET 用于两件事：(1) 监听本机局域网的传输服务；(2) 用户自行配置的 AI 服务调用。
+         应用不向任何自建服务器上传数据。 -->
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="29" />
@@ -27,7 +28,7 @@
         android:name=".App"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
-        android:fullBackupContent="false"
+        android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"

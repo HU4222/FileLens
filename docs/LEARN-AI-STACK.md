@@ -484,19 +484,49 @@ v'  = v_q / 255 × (max - min) + min             // 用时还原
 
 ---
 
-## 八、Canvas 界面里的输入框（和普通 Android 不一样）
+## 八、界面里的输入框：先确认到底是哪种界面
 
-FileLens 全部界面是 Canvas 自绘，**没有 `EditText`**。所以输入框要自己实现：
+**这里我先写错过一次，留着当反面教材。**
 
-| 普通 EditText 自动给你 | 你要自己做 |
+我原先写的是「FileLens 全部界面是 Canvas 自绘，没有 `EditText`」。实际核查结果是：
+
+| 判断 | 事实 |
 |---|---|
-| 光标闪烁与位置 | 记录插入点、按 500ms 定时重绘 |
-| 软键盘弹出时页面避让 | 读 `WindowInsets.ime` 的 bottom，把输入区上移 |
-| 密码圆点 | 把明文替换成 `•`，但要保留真实值在内存里 |
-| 长按选择/复制 | 至少做"全选"和"清空"，否则粘贴出错无法补救 |
-| `hint` 占位文字 | 文本为空时画灰色提示，颜色要比正文浅一档 |
+| 「全部自绘」 | ❌ 错。只有 15 个文件重写了 `onDraw`（树图、胶囊导航、状态条这类） |
+| 「没有 EditText」 | ❌ 错。`SettingsPage.kt`、`SearchPage.kt`、`Dialogs.kt` 都在用 `EditText` |
+| 准确说法 | ✅ **主视觉页面自绘，设置页 / 对话框 / 搜索框用原生控件** |
 
-**显示/隐藏按钮的一个细节**：点"显示"后**5 秒自动恢复隐藏**。原因是肩窥风险——用户举着手机输入时，旁人最容易在这几秒看到。这个策略比"一直显示直到再点一次"安全。
+**这个误判的代价**：我按"没有 EditText"写了任务书，要求开发者自己实现光标、软键盘避让、密码圆点、长按粘贴——**全是白工**。`EditText` 本来就白送这些。
+
+**教训**：判断技术前提前，先 `grep` 一次，不要从"项目印象"推导。一句 `grep -rln "EditText" --include="*.kt"` 就能省掉一轮返工。
+
+### 所以 API Key 输入框怎么做
+
+用 `EditText`，把它的"原生味"去掉：
+
+```kotlin
+EditText(ctx).apply {
+    hint = "sk-xxxxxxxxxxxxxxxxxxxxxxxx"          // 框内占位
+    inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_VARIATION_PASSWORD
+    background = GradientDrawable().apply {        // 自己画背景，去掉下划线
+        cornerRadius = 12 * d
+        setColor(panel)
+        setStroke(1, line)
+    }
+    setPadding(16, 12, 16, 12)
+}
+```
+
+自己接管、`EditText` 不提供的那三件：
+
+| 需求 | 怎么做 |
+|---|---|
+| 显示/隐藏 5 秒自动恢复 | 改 `inputType` + `setSelection`，用 `postDelayed` 5 秒后改回 |
+| 失焦只做格式校验、不发请求 | `setOnFocusChangeListener` 里只跑 `startsWith("sk-")` 与长度判断 |
+| 错误只显示当前一条 | 框下方一个 `TextView`，每次覆盖文案与颜色，不追加 |
+
+**不要做的事**：不要为了"统一自绘风格"自己实现 `InputConnection`。粘贴、光标定位、输入法联想、RTL 全要自己兜，200 行起步，且几乎必然出兼容问题。**原生控件 + 自绘皮肤**是这里的正确取舍。
 
 ---
 
