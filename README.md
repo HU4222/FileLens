@@ -4,7 +4,7 @@
 
 No account, no telemetry, no cloud sync. Scanning, cleanup and the recycle bin all run on the device. AI features are **opt-in and disabled by default** — when enabled, they talk only to the API you configure yourself.
 
-[**Build from source**](#build-from-source) · No binary release yet · [Changelog](CHANGELOG.md) · [Security & privacy](SECURITY.md)
+[**⬇ Download APK**](https://github.com/HU4222/FileLens/releases/latest/download/FileLens-1.6.0.apk) · [All releases](https://github.com/HU4222/FileLens/releases) · [Build from source](#build-from-source) · [Changelog](CHANGELOG.md) · [Security & privacy](SECURITY.md)
 
 > **中文**：FileLens 是一个安卓文件管理与空间清理工具。核心是「看清空间去哪了」和「删错能反悔」——不要账号、不采集数据，扫描与清理全部在设备本地完成。AI 功能默认关闭，只有你自己配置 API 之后才会启用，且只连你填的服务商。
 
@@ -216,9 +216,9 @@ minSdk 26 (Android 8.0). Used daily on Android 14 and Android 16.
 No. Inference happens on the provider's side, so any device that runs the app can use AI features. You supply the API endpoint, key and model name.
 
 **Is there a release APK?**
-Not yet. The app is currently signed with a debug key and has no store listing; build from source.
+Yes — grab `FileLens-1.6.0.apk` from [Releases](https://github.com/HU4222/FileLens/releases). It is signed with a **debug key** (no store listing), so sideloading requires "install unknown apps". Verify with `SHA256SUMS.txt`.
 
-> **中文**：只有你主动触发才会有数据离开设备——扫描、清理、去重、回收站全在本地，没有统计也没有崩溃上报；出网的只有你自己开启的局域网传输，以及你自己配置的 AI 接口。配对走挑战-应答，传输在局域网内是明文，请在可信网络下使用。AI 不需要 NPU，推理在服务商侧，任何能装这个应用的手机都能用。暂未提供正式签名的发布包，请从源码构建。
+> **中文**：只有你主动触发才会有数据离开设备——扫描、清理、去重、回收站全在本地，没有统计也没有崩溃上报；出网的只有你自己开启的局域网传输，以及你自己配置的 AI 接口。配对走挑战-应答，传输在局域网内是明文，请在可信网络下使用。AI 不需要 NPU，推理在服务商侧，任何能装这个应用的手机都能用。发布包在 Releases 里（debug 签名，需允许安装未知来源）；想要可核验的构建，也可以从源码自行编译。
 
 ---
 
