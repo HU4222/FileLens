@@ -265,7 +265,7 @@ class OverviewPage(context: Context) : FrameLayout(context) {
             drawSummary(canvas, sum, p)
 
             val footer = Draw.text(context, 11f, p.muted, align = Paint.Align.CENTER)
-            canvas.drawText("文件管家 v" + BuildConfig.VERSION_NAME + " · HU4222",
+            canvas.drawText("FileLens v" + BuildConfig.VERSION_NAME + " · HU4222",
                     w / 2f, sum.bottom + 38f * d, footer)
         }
 

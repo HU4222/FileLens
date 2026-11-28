@@ -125,8 +125,8 @@ object Dialogs {
     fun showAbout(activity: Activity) {
         showMessage(
                 activity,
-                "关于 文件管家",
-                "文件管家\n版本 ${BuildConfig.VERSION_NAME}（versionCode ${BuildConfig.VERSION_CODE}）\n\n" +
+                "关于 FileLens",
+                "FileLens\n版本 ${BuildConfig.VERSION_NAME}（versionCode ${BuildConfig.VERSION_CODE}）\n\n" +
                         "空间 / 搜索 / 清理 / 局域网互传。\n" +
                         "传输只监听本机局域网，不访问公网。删除只走回收站，可恢复；应用缓存清理需要 Shizuku。\n\n" +
                         "设计与实现：HU4222\n" +
@@ -138,7 +138,7 @@ object Dialogs {
         showMessage(
                 activity,
                 "版本信息",
-                "文件管家\n版本 ${BuildConfig.VERSION_NAME}\nversionCode ${BuildConfig.VERSION_CODE}\n" +
+                "FileLens\n版本 ${BuildConfig.VERSION_NAME}\nversionCode ${BuildConfig.VERSION_CODE}\n" +
                         "minSdk 26 / targetSdk 34\n\nHU4222",
         )
     }
