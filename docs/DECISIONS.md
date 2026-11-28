@@ -175,4 +175,22 @@ p'_i = max(p_i, 0.8%)      // 地板
 
 ---
 
+## D-09　API Key 输入框用原生 EditText，不自绘
+
+日期：2026-11-19　状态：已定
+决定
+- 输入框用 android.widget.EditText，去掉原生下划线，背景自绘
+- 不自己实现 InputConnection
+
+为什么
+- SettingsPage 本来就是 LinearLayout/TextView，SearchPage 与 Dialogs 也早已用 EditText，
+  「界面全自绘」这个前提是错的
+- API Key 是从服务商控制台复制粘贴进来的，粘贴/光标/输入法联想必须可靠
+
+否决了什么
+❌ 纯自绘输入框：约 200 行，要自己兜粘贴、光标、RTL，风险远大于收益
+❌ 为了统一风格把所有页面改成自绘
+
+---
+
 *新决策追加在末尾，不要改历史条目。*

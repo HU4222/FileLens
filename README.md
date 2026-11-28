@@ -2,9 +2,11 @@
 
 **An Android file manager that shows you where your storage actually went — and lets you undo a delete.**
 
-No cloud, no account, no telemetry. Everything stays on the device.
+No account, no telemetry, no cloud sync. Scanning, cleanup and the recycle bin all run on the device. AI features are **opt-in and disabled by default** — when enabled, they talk only to the API you configure yourself.
 
-> **中文**：FileLens 是一个安卓文件管理与空间清理工具。核心是「看清空间去哪了」和「删错能反悔」——不联网、不要账号、不采集数据。
+[**Build from source**](#build-from-source) · No binary release yet · [Changelog](CHANGELOG.md) · [Security & privacy](SECURITY.md)
+
+> **中文**：FileLens 是一个安卓文件管理与空间清理工具。核心是「看清空间去哪了」和「删错能反悔」——不要账号、不采集数据，扫描与清理全部在设备本地完成。AI 功能默认关闭，只有你自己配置 API 之后才会启用，且只连你填的服务商。
 
 ---
 
@@ -97,6 +99,31 @@ The app has no internet permission for uploading anything. The only network acti
 
 ---
 
+## Security & privacy
+
+Two network paths exist, and they are very different:
+
+- **LAN transfer** — the phone serves files to a browser on the same Wi-Fi. Nothing leaves the local network, no relay, no account.
+- **AI features** — off by default. Once you configure an API, requests go **straight to that provider**. The app never proxies them, and never contacts a server of its own.
+
+What the app does to keep AI data in check:
+
+| Control | Behaviour |
+|---|---|
+| Default state | Nothing is uploaded until you turn AI on |
+| Per-send confirmation | Document text and images require your explicit action each time |
+| Local-only mode | One switch disables every upload path; pHash and rule-based tagging keep working |
+| Path redaction | Device prefixes like `/storage/emulated/0/` are stripped before sending |
+| Sensitive-category block | ID cards, payment receipts, verification codes are downgraded and **never** offered as cleanup candidates, never uploaded |
+| Key storage | Android Keystore (TEE) + AES-GCM; only ciphertext is written to disk; never logged |
+| Backup exclusion | The key file is excluded from auto backup |
+
+Full asset list, threat model and protection matrix: [`SECURITY.md`](SECURITY.md).
+
+> **中文**：网络只有两条路——局域网传文件（不出局域网、无中转），以及默认关闭的 AI 功能（直连你自己配置的服务商，应用不代理、不自建服务器）。AI 侧的护栏：默认不上传、每次发送都要你确认、一键「仅本地模式」、路径脱敏、证件与支付类硬拦截、Key 走 Keystore 加密且不进日志与备份。完整威胁模型见 `SECURITY.md`。
+
+---
+
 ## Build from source
 
 Requirements: JDK 17, Android SDK (compileSdk 34, build-tools 34.0.0+), Gradle 8.7.
@@ -159,13 +186,15 @@ See [`docs/EMU-VERIFY.md`](docs/EMU-VERIFY.md) and [`docs/ASSET-EMU-TOOLCHAIN.md
 | Document | Language | What's inside |
 |---|---|---|
 | [`FEATURES.md`](FEATURES.md) | 中文 | Feature-only overview, no implementation details |
+| [`SECURITY.md`](SECURITY.md) | 中文 | Assets, threat model, protection matrix, data-flow table |
+| [`CHANGELOG.md`](CHANGELOG.md) | 中文 | Version history |
 | [`docs/PROJECT-BRIEF.md`](docs/PROJECT-BRIEF.md) | 中文 | Full project brief written for external review |
-| [`docs/DECISIONS.md`](docs/DECISIONS.md) | 中文 | 8 ADRs — what was decided, and what was rejected |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | 中文 | ADRs — what was decided, and what was rejected |
 | [`docs/REGRESSION-RESULT.md`](docs/REGRESSION-RESULT.md) | 中文 | 60-item regression log, with evidence for each item |
 | [`docs/ASSET-DEFECT-PATTERNS.md`](docs/ASSET-DEFECT-PATTERNS.md) | 中文 | 12 reusable defect patterns found during testing |
 | [`docs/EMU-VERIFY.md`](docs/EMU-VERIFY.md) | 中文 | Emulator commands and failure troubleshooting |
 
-> **中文**：`FEATURES.md` 是纯功能说明（给非技术读者）；`docs/` 下有项目说明、8 条决策记录（含否决了哪些方案）、60 项回归记录（含每项证据）、12 条可复用缺陷模式，以及模拟器验证手册。
+> **中文**：`FEATURES.md` 是纯功能说明（给非技术读者）；`SECURITY.md` 是资产清单、威胁模型、防护矩阵与数据流向表；`CHANGELOG.md` 是版本历史；`docs/` 下有项目说明、决策记录（含否决了哪些方案）、回归记录（含每项证据）、可复用缺陷模式，以及模拟器验证手册。
 
 ---
 
@@ -175,7 +204,7 @@ See [`docs/EMU-VERIFY.md`](docs/EMU-VERIFY.md) and [`docs/ASSET-EMU-TOOLCHAIN.md
 A file manager that cannot see the whole filesystem cannot tell you what is using your storage. There is no narrower permission that supports a full-disk treemap.
 
 **Does anything leave the device?**
-No. There is no upload path, no analytics, and crash logs stay in local storage.
+Not unless you ask it to. Scanning, cleanup, dedupe and the recycle bin are entirely local. There is no analytics and no crash reporting. The only outbound traffic is (a) the LAN transfer service you start yourself, and (b) AI requests to an API you configured — both opt-in, both visible in [`SECURITY.md`](SECURITY.md).
 
 **Is the transfer encrypted?**
 Pairing is (challenge-response, the code never crosses the wire). File transfer itself is plain HTTP on the LAN. Use it on networks you trust, or on your phone's hotspot.
@@ -183,10 +212,13 @@ Pairing is (challenge-response, the code never crosses the wire). File transfer 
 **Which Android versions?**
 minSdk 26 (Android 8.0). Used daily on Android 14 and Android 16.
 
+**Does AI need a special chip?**
+No. Inference happens on the provider's side, so any device that runs the app can use AI features. You supply the API endpoint, key and model name.
+
 **Is there a release APK?**
 Not yet. The app is currently signed with a debug key and has no store listing; build from source.
 
-> **中文**：需要全盘权限是因为没有更窄的权限能支撑全盘树图；不会上传任何数据，崩溃日志只在本地；配对走挑战-应答，文件传输在局域网内是明文，请在可信网络下使用；支持 Android 8.0 及以上，日常在 Android 14/16 上使用；暂未提供正式签名的发布包，请从源码构建。
+> **中文**：只有你主动触发才会有数据离开设备——扫描、清理、去重、回收站全在本地，没有统计也没有崩溃上报；出网的只有你自己开启的局域网传输，以及你自己配置的 AI 接口。配对走挑战-应答，传输在局域网内是明文，请在可信网络下使用。AI 不需要 NPU，推理在服务商侧，任何能装这个应用的手机都能用。暂未提供正式签名的发布包，请从源码构建。
 
 ---
 
