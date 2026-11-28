@@ -93,9 +93,9 @@ Details worth knowing:
 | Notifications | Transfer service status | Optional |
 | Camera | QR pairing with a PC | Optional |
 
-The app has no internet permission for uploading anything. The only network activity is the LAN transfer service.
+`INTERNET` is used for exactly two things: the LAN transfer service you start yourself, and — only if you configure one — AI API calls to the provider you chose. There is no upload path to any server of our own.
 
-> **中文**：必需「所有文件访问」权限，其余三项（使用情况、通知、相机）都可选。应用不会上传任何数据，唯一的网络行为是局域网传输服务。
+> **中文**：`INTERNET` 权限只有两个用途：你自己开启的局域网传输服务，以及你自己配置的 AI 接口（不配就没有）。不存在任何「上传到我们服务器」的路径。
 
 ---
 
@@ -150,7 +150,7 @@ After installing, grant **All files access** manually — without it, scanning a
 ```
 app/src/main/java/com/spacelens/app/
 ├── core/            Scanning, the node index, duplicate detection, trash, snapshots, file ops
-├── ui/              All screens (drawn directly on Canvas)
+├── ui/              Screens: treemap and nav draw on Canvas, settings and dialogs use native views
 ├── debug/           Debug-build test hooks (see below)
 ├── HttpServer.kt    LAN transfer service
 └── MainActivity.kt  Screen wiring and orchestration
@@ -162,13 +162,13 @@ tools/                     Emulator and automation scripts
 
 **Code comments and commit messages are in Chinese** — this is a single-developer project and Chinese is the working language. The README is in English for GitHub readers.
 
-> **中文**：`core/` 是扫描、索引、去重、回收站、快照与文件操作；`ui/` 是全部界面（Canvas 自绘）；`assets/www/` 是传输页的网页端。**代码注释与提交信息用中文**，README 用英文，方便 GitHub 上的阅读者。
+> **中文**：`core/` 是扫描、索引、去重、回收站、快照与文件操作；`ui/` 是界面层——树图与胶囊导航是 Canvas 自绘，设置页与对话框用原生控件；`assets/www/` 是传输页的网页端。**代码注释与提交信息用中文**，README 用英文，方便 GitHub 上的阅读者。
 
 ---
 
 ## Debug-only test hooks
 
-The UI is drawn on Canvas, so standard UI automation cannot see it. The build contains intent extras that let a test harness drive the app directly — `flPage`, `flTap`, `flDumpControls`, `flDumpCounts` — all guarded by `BuildConfig.DEBUG` and absent from a release build.
+Most of the UI is drawn on Canvas, so standard UI automation cannot see it. The build contains intent extras that let a test harness drive the app directly — `flPage`, `flTap`, `flDumpControls`, `flDumpCounts` — all guarded by `BuildConfig.DEBUG` and absent from a release build.
 
 ```bash
 adb shell am start -n com.hu4222.filelens/com.spacelens.app.MainActivity --es flPage clean
