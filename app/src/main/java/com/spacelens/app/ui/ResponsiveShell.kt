@@ -121,8 +121,8 @@ class ResponsiveShell(context: Context) : ViewGroup(context) {
             )
             tabH = tabBar.measuredHeight
         }
-        // 胶囊底栏悬浮在内容之上，pager 不再扣掉 tabH。
-        val pagerH = max(0, availableH - topH)
+        // 内容止于胶囊顶部，避免最后一行被悬浮胶囊压住。
+        val pagerH = max(0, availableH - topH - tabH)
         pager.measure(
                 MeasureSpec.makeMeasureSpec(mainW, MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(pagerH, MeasureSpec.EXACTLY),

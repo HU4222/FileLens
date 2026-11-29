@@ -32,6 +32,15 @@ class TopBar(context: Context) : View(context) {
             invalidate()
         }
 
+    var collapse: Float = 0f
+        set(value) {
+            val next = value.coerceIn(0f, 1f)
+            if (field == next) return
+            field = next
+            requestLayout()
+            invalidate()
+        }
+
     private val handler = Handler(Looper.getMainLooper())
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
     private var downX = 0f
@@ -47,7 +56,12 @@ class TopBar(context: Context) : View(context) {
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
-        val h = Draw.dp(context, 64f).toInt()
+        val titlePx = Draw.sp(context, TITLE_SP)
+        val subPx = Draw.sp(context, SUB_SP)
+        val need = titlePx + subPx + Draw.dp(context, 24f)
+        val expanded = maxOf(Draw.dp(context, 64f), need)
+        val collapsed = Draw.dp(context, 40f)
+        val h = (expanded + (collapsed - expanded) * collapse).toInt()
         setMeasuredDimension(w, h)
     }
 
@@ -73,7 +87,7 @@ class TopBar(context: Context) : View(context) {
             )
             canvas.drawRoundRect(markRect, 10f * density, 10f * density, paint)
             paint.shader = null
-            paint.color = 0xFFFFFFFF.toInt()
+            paint.color = Theme.color.mediaText
             val tile = mark * 0.19f
             val gap = mark * 0.055f
             val ox = markRect.left + mark * 0.20f
@@ -92,10 +106,18 @@ class TopBar(context: Context) : View(context) {
             titleX = left
         }
 
-        val titlePaint = Draw.text(context, 18f, p.text, medium = true)
-        canvas.drawText(title, titleX, height / 2f + 1f * density, titlePaint)
-        val subPaint = Draw.text(context, 11.5f, p.muted)
-        canvas.drawText(subtitle, titleX, height / 2f + 16f * density, subPaint)
+        val titlePaint = Draw.text(context,
+                TITLE_SP + (17f - TITLE_SP) * collapse, p.text, medium = true)
+        val subPaint = Draw.text(context, SUB_SP, p.muted)
+        val titlePx = titlePaint.textSize
+        val subPx = subPaint.textSize
+        val textMax = width - left - 62f * density - 12f * density
+        val titleBaseline = (height - titlePx) / 2f + titlePx * 0.82f
+        canvas.drawText(Draw.ellipsize(title, titlePaint, textMax), titleX, titleBaseline, titlePaint)
+        if (collapse < 0.5f) {
+            canvas.drawText(Draw.ellipsize(subtitle, subPaint, textMax), titleX,
+                    titleBaseline + subPx + Draw.dp(context, 2f), subPaint)
+        }
 
         // 本地/回收站徽章
         val chipW = 62f * density
@@ -137,5 +159,10 @@ class TopBar(context: Context) : View(context) {
     override fun onDetachedFromWindow() {
         handler.removeCallbacks(longPress)
         super.onDetachedFromWindow()
+    }
+
+    companion object {
+        private const val TITLE_SP = 18f
+        private const val SUB_SP = 11.5f
     }
 }

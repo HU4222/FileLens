@@ -1,7 +1,16 @@
 package com.spacelens.app.ui
 
+import android.graphics.RectF
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import android.view.Choreographer
+import android.view.View
+import android.view.ViewTreeObserver
+import java.util.WeakHashMap
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.exp
 
 object Ease {
@@ -9,6 +18,19 @@ object Ease {
     fun outCubic(t: Float): Float {
         val u = 1f - t
         return 1f - u * u * u
+    }
+
+    /** 出场曲线：先慢后快，避免关闭/消失拖沓。 */
+    fun inCubic(t: Float): Float {
+        val x = t.coerceIn(0f, 1f)
+        return x * x * x
+    }
+
+    /** 位置互换：两端缓，中段快。 */
+    fun inOutSoft(t: Float): Float {
+        val x = t.coerceIn(0f, 1f)
+        return if (x < 0.5f) 4f * x * x * x
+        else 1f - (-2f * x + 2f).let { it * it * it } / 2f
     }
     fun inOutCubic(t: Float): Float =
             if (t < 0.5f) 4f * t * t * t else 1f - (-2f * t + 2f).let { it * it * it } / 2f
@@ -104,7 +126,281 @@ object FrameStats {
 
 object Motion {
 
+    enum class Budget { NORMAL, REDUCED, OFF }
+
+    @Volatile var budget: Budget = Budget.NORMAL
+
+    /** 供未来的多段编排使用；本阶段只定接口。 */
+    data class Step(
+            val durationMs: Int = MotionDurations.ITEM,
+            val delayMs: Int = 0,
+            val easing: (Float) -> Float = Ease::softOut,
+            val update: (Float) -> Unit = {},
+    ) {
+        companion object {
+            fun delay(ms: Int): Step = Step(durationMs = 0, delayMs = ms)
+        }
+    }
+
+    fun sequence(vararg steps: Step): Animation {
+        val list = steps.toList()
+        val listener = object : FrameListener {
+            private var index = 0
+            private var waitMs = list.firstOrNull()?.delayMs?.toFloat() ?: 0f
+            private var elapsed = 0f
+
+            override fun onFrame(frameTimeNanos: Long, dtMs: Float): Boolean {
+                if (budget == Budget.OFF) {
+                    list.forEach { it.update(1f) }
+                    return false
+                }
+                if (index >= list.size) return false
+                val step = list[index]
+                if (waitMs > 0f) {
+                    waitMs -= dtMs
+                    return true
+                }
+                if (step.durationMs <= 0) {
+                    step.update(1f)
+                    index++
+                    waitMs = list.getOrNull(index)?.delayMs?.toFloat() ?: 0f
+                    elapsed = 0f
+                    return index < list.size
+                }
+                elapsed += dtMs
+                val t = (elapsed / step.durationMs).coerceIn(0f, 1f)
+                step.update(if (budget == Budget.REDUCED) t else step.easing(t))
+                if (t >= 1f) {
+                    step.update(1f)
+                    index++
+                    waitMs = list.getOrNull(index)?.delayMs?.toFloat() ?: 0f
+                    elapsed = 0f
+                }
+                return index < list.size
+            }
+        }
+        return add(listener) {
+            list.forEach { it.update(1f) }
+        }
+    }
+
+    fun parallel(vararg steps: Step): Animation {
+        val list = steps.toList()
+        val listener = object : FrameListener {
+            private val elapsed = FloatArray(list.size)
+            private var done = 0
+
+            override fun onFrame(frameTimeNanos: Long, dtMs: Float): Boolean {
+                if (budget == Budget.OFF) {
+                    list.forEach { it.update(1f) }
+                    return false
+                }
+                for (i in list.indices) {
+                    if (elapsed[i] < 0f) continue
+                    val step = list[i]
+                    elapsed[i] += dtMs
+                    val active = elapsed[i] - step.delayMs
+                    if (active < 0f) continue
+                    val t = if (step.durationMs <= 0) 1f
+                    else (active / step.durationMs).coerceIn(0f, 1f)
+                    step.update(if (budget == Budget.REDUCED) t else step.easing(t))
+                    if (t >= 1f) {
+                        step.update(1f)
+                        elapsed[i] = -1f
+                        done++
+                    }
+                }
+                return done < list.size
+            }
+        }
+        return add(listener) {
+            list.forEach { it.update(1f) }
+        }
+    }
+
+    fun scrollLinked(host: View, range: IntRange, progress: (Float) -> Unit) {
+        val key = host
+        val entry = scrollLinks.getOrPut(key) { ScrollLink(host) }
+        entry.consumers.add(progress)
+        entry.range = range
+        entry.ensureListener()
+    }
+
+    private class ScrollLink(val host: View) {
+        val consumers = ArrayList<(Float) -> Unit>()
+        var range = 0..1
+        private val listener = ViewTreeObserver.OnScrollChangedListener {
+            val start = range.first
+            val span = (range.last - start).coerceAtLeast(1)
+            val p = ((host.scrollY - start).toFloat() / span).coerceIn(0f, 1f)
+            consumers.toList().forEach { it(p) }
+        }
+
+        fun ensureListener() {
+            host.viewTreeObserver.removeOnScrollChangedListener(listener)
+            host.viewTreeObserver.addOnScrollChangedListener(listener)
+        }
+    }
+
+    private val scrollLinks = WeakHashMap<View, ScrollLink>()
+
+    private val sharedRects = HashMap<String, RectF>()
+
+    fun registerSharedElement(view: View, key: String) {
+        val r = android.graphics.Rect()
+        view.getGlobalVisibleRect(r)
+        sharedRects[key] = RectF(r.left.toFloat(), r.top.toFloat(),
+                r.right.toFloat(), r.bottom.toFloat())
+        view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) = Unit
+            override fun onViewDetachedFromWindow(v: View) {
+                sharedRects.remove(key)
+            }
+        })
+    }
+
+    fun sharedElementRect(key: String): RectF? = sharedRects[key]?.let {
+        RectF(it.left, it.top, it.right, it.bottom)
+    }
+
+    fun clearSharedElements() = sharedRects.clear()
+
+    fun springApprox(
+            from: Float,
+            to: Float,
+            velocity: Float = 0f,
+            update: (Float) -> Unit,
+    ): Animation {
+        if (budget != Budget.NORMAL) {
+            update(to)
+            return add(object : FrameListener {
+                override fun onFrame(frameTimeNanos: Long, dtMs: Float): Boolean = false
+            })
+        }
+        val lambda = 9f
+        val omega = (18f + abs(velocity) * 0.01f).coerceAtMost(32f)
+        val l = object : FrameListener {
+            private var start = -1L
+            override fun onFrame(frameTimeNanos: Long, dtMs: Float): Boolean {
+                if (start < 0) start = frameTimeNanos
+                val t = (frameTimeNanos - start) / 1_000_000_000f
+                val value = to + (from - to) * exp(-lambda * t) * cos(omega * t)
+                update(value)
+                if (t > 1.2f && abs(value - to) < 0.01f) {
+                    update(to)
+                    return false
+                }
+                return t < 1.5f
+            }
+        }
+        return add(l) { update(to) }
+    }
+
     @Volatile var powerSave = false
+
+    private val viewAnimations = WeakHashMap<View, Animation>()
+    private const val STAGGER_STEP = 20L
+    private const val ENTER_SHIFT_DP = 8
+
+    fun enter(view: View) {
+        cancelView(view)
+        val scale = animationScale(view)
+        if (scale <= 0f) {
+            view.alpha = 1f
+            view.translationY = 0f
+            return
+        }
+        view.alpha = 0f
+        val shift = if (budget == Budget.REDUCED) 0f else dp(view, ENTER_SHIFT_DP).toFloat()
+        view.translationY = shift
+        val a = tween((MotionDurations.PAGE * scale).toInt(), Ease::softOut, { t ->
+            view.alpha = t
+            view.translationY = (1f - t) * shift
+        }, {
+            view.alpha = 1f
+            view.translationY = 0f
+            viewAnimations.remove(view)
+        })
+        viewAnimations[view] = a
+    }
+
+    fun exit(view: View) {
+        cancelView(view)
+        val scale = animationScale(view)
+        if (scale <= 0f) {
+            view.alpha = 0f
+            view.translationY = dp(view, ENTER_SHIFT_DP).toFloat()
+            return
+        }
+        val start = view.alpha
+        val shift = view.translationY
+        val delta = if (budget == Budget.REDUCED) 0f else dp(view, ENTER_SHIFT_DP).toFloat()
+        val a = tween((MotionDurations.FADE * scale).toInt(), Ease::inCubic, { t ->
+            view.alpha = start * (1f - t)
+            view.translationY = shift + delta * t
+        }, {
+            view.alpha = 0f
+            viewAnimations.remove(view)
+        })
+        viewAnimations[view] = a
+    }
+
+    fun pressable(view: View) {
+        if (budget != Budget.NORMAL) return
+        view.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    cancelView(v)
+                    val scale = animatorScale(v)
+                    if (scale > 0f) {
+                        val a = tween((MotionDurations.PRESS * scale).toInt(), Ease::softOut,
+                                { t -> v.scaleX = 1f - 0.03f * t; v.scaleY = v.scaleX })
+                        viewAnimations[v] = a
+                    }
+                }
+                android.view.MotionEvent.ACTION_UP,
+                android.view.MotionEvent.ACTION_CANCEL -> {
+                    cancelView(v)
+                    val scale = animatorScale(v)
+                    if (scale <= 0f) {
+                        v.scaleX = 1f
+                        v.scaleY = 1f
+                    } else {
+                        val a = tween((MotionDurations.PRESS * scale).toInt(), Ease::softOut,
+                                { t -> v.scaleX = 0.97f + 0.03f * t; v.scaleY = v.scaleX })
+                        viewAnimations[v] = a
+                    }
+                }
+            }
+            false
+        }
+    }
+
+    fun stagger(views: List<View>) {
+        views.take(6).forEachIndexed { i, view ->
+            view.postDelayed({ enter(view) }, i * STAGGER_STEP)
+        }
+    }
+
+    fun animationScale(view: View): Float = when (budget) {
+        Budget.OFF -> 0f
+        Budget.REDUCED -> animatorScale(view) * 0.5f
+        Budget.NORMAL -> animatorScale(view) * if (FrameStats.degraded) 0.5f else 1f
+    }
+
+    private fun cancelView(view: View) {
+        viewAnimations.remove(view)?.cancel()
+    }
+
+    private fun animatorScale(view: View): Float = try {
+        Settings.Global.getFloat(view.context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+    } catch (_: Throwable) {
+        1f
+    }
+
+    private fun dp(view: View, v: Int): Float =
+            v * view.resources.displayMetrics.density
 
     fun softOut(t: Float): Float = Ease.softOut(t)
 
@@ -127,13 +423,16 @@ object Motion {
 
     class Animation internal constructor(
             private val listener: FrameListener,
+            private val onCancel: (() -> Unit)? = null,
     ) {
         @Volatile
         private var cancelled = false
 
         fun cancel() {
+            if (cancelled) return
             cancelled = true
             remove(listener)
+            onCancel?.invoke()
         }
 
         internal fun isCancelled(): Boolean = cancelled
@@ -169,14 +468,14 @@ object Motion {
         }
     }
 
-    fun add(listener: FrameListener): Animation {
+    fun add(listener: FrameListener, onCancel: (() -> Unit)? = null): Animation {
         if (!listeners.contains(listener)) listeners.add(listener)
         if (!scheduled) {
             scheduled = true
             lastNanos = 0L
             choreographer.postFrameCallback(frameCallback)
         }
-        return Animation(listener)
+        return Animation(listener, onCancel)
     }
 
     fun remove(listener: FrameListener) {

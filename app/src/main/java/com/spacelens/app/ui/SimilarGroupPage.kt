@@ -94,7 +94,7 @@ class SimilarGroupPage(
         delete.apply {
             text = "移入回收站（0）"
             textSize = 14f
-            setTextColor(Color.WHITE)
+            setTextColor(Theme.color.onBrand)
             background = rounded(Theme.palette.danger, Theme.palette.danger, 999f)
             setOnClickListener { confirmDelete() }
         }

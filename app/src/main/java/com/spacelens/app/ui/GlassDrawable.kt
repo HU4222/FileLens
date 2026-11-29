@@ -21,7 +21,7 @@ object Glass {
         val tile = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
         for (y in 0 until 2) {
             for (x in 0 until 2) {
-                tile.setPixel(x, y, if ((x + y) % 2 == 0) Color.WHITE else Color.TRANSPARENT)
+                tile.setPixel(x, y, if ((x + y) % 2 == 0) Theme.color.mediaText else Color.TRANSPARENT)
             }
         }
         Paint(Paint.ANTI_ALIAS_FLAG).apply {

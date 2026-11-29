@@ -188,7 +188,7 @@ class BenchPage(context: Context) : FrameLayout(context) {
         startBtn.apply {
             text = "开始测速"
             textSize = 13f
-            setTextColor(Color.WHITE)
+            setTextColor(Theme.color.onBrand)
             background = rounded(Theme.palette.brand, Theme.palette.brand, Radius.PILL)
             setOnClickListener {
                 if (running) onCancel?.invoke() else onStart?.invoke(durationSec)
@@ -314,7 +314,7 @@ class BenchPage(context: Context) : FrameLayout(context) {
     private fun styleChips() {
         for ((seconds, chip) in arrayOf(5 to chip5, 10 to chip10)) {
             val active = seconds == durationSec
-            chip.setTextColor(if (active) Color.WHITE else Theme.palette.text2)
+            chip.setTextColor(if (active) Theme.color.onBrand else Theme.palette.text2)
             chip.background = rounded(
                     if (active) Theme.palette.brand else Theme.palette.panelSunken,
                     if (active) Theme.palette.brand else Theme.palette.line,

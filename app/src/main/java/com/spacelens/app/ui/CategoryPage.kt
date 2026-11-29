@@ -191,6 +191,7 @@ class CategoryPage(context: Context) : LinearLayout(context) {
                         if (danger) Theme.palette.panelSunken else Theme.palette.brandSoft,
                         if (danger) Theme.palette.line else Theme.palette.brand, 999f)
                 setOnClickListener { click() }
+                Motion.pressable(this)
                 val lp = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
                 lp.rightMargin = dp(8f)
                 layoutParams = lp

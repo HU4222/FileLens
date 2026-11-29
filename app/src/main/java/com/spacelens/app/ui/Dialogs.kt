@@ -95,13 +95,14 @@ object Dialogs {
             textSize = 13f
             typeface = Draw.SANS_MEDIUM
             gravity = Gravity.CENTER
-            setTextColor(if (primary) Color.WHITE else p.brand)
+            setTextColor(if (primary) Theme.color.onBrand else p.brand)
             setPadding((18 * d).toInt(), (10 * d).toInt(), (18 * d).toInt(), (10 * d).toInt())
             background = GradientDrawable().apply {
                 cornerRadius = Radius.PILL * d
                 setColor(if (primary) p.brand else p.brandSoft)
             }
             setOnClickListener { click() }
+            Motion.pressable(this)
             val lp = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -210,7 +211,7 @@ object Dialogs {
                 typeface = Draw.SANS_MEDIUM
                 gravity = Gravity.CENTER
                 setTextColor(
-                        if (primary && enabled) Color.WHITE
+                        if (primary && enabled) Theme.color.onBrand
                         else if (enabled) p.text2 else p.muted
                 )
                 background = GradientDrawable().apply {
@@ -309,7 +310,7 @@ object Dialogs {
             textSize = 13f
             typeface = Draw.SANS_MEDIUM
             gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
+            setTextColor(Theme.color.onBrand)
             background = GradientDrawable().apply {
                 cornerRadius = Radius.PILL * d
                 setColor(p.danger)
@@ -414,7 +415,7 @@ object Dialogs {
         val go = TextView(activity).apply {
             text = "搜索"
             gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
+            setTextColor(Theme.color.onBrand)
             textSize = 13f
             typeface = Draw.SANS_MEDIUM
             background = GradientDrawable().apply {
@@ -555,7 +556,7 @@ object Dialogs {
         row.addView(TextView(activity).apply {
             text = confirmLabel
             gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
+            setTextColor(Theme.color.onBrand)
             textSize = 13f
             typeface = Draw.SANS_MEDIUM
             background = GradientDrawable().apply {

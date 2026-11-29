@@ -148,7 +148,7 @@ class SamplePickerPage(context: Context) : LinearLayout(context) {
             text = "开始分析"
             textSize = 15f
             typeface = Draw.SANS_MEDIUM
-            setTextColor(Color.WHITE)
+            setTextColor(Theme.color.onBrand)
             background = rounded(Theme.palette.brand, Theme.palette.brand, 999f)
             setOnClickListener { startAnalysis() }
         }
@@ -450,6 +450,7 @@ class SamplePickerPage(context: Context) : LinearLayout(context) {
         setPadding(dp(12f), dp(7f), dp(12f), dp(7f))
         background = rounded(Theme.palette.brandSoft, Theme.palette.brand, 999f)
         setOnClickListener { click() }
+        Motion.pressable(this)
     }
 
     private fun loadThumb(view: ImageView, path: String) {
@@ -561,7 +562,7 @@ private class AlbumImagePicker(
             textSize = 14f
             typeface = Draw.SANS_MEDIUM
             gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
+            setTextColor(Theme.color.onBrand)
             background = rounded(Theme.palette.brand, Theme.palette.brand, 999f)
             setOnClickListener {
                 val picked = all.filter { it.path in selected }

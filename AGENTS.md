@@ -120,3 +120,26 @@
 交付：adb push 到 /sdcard/Download/FileLens-<版本>.apk（ASCII 文件名）
 文档：docs/ 下；方案与诊断都在那里
 ```
+
+## 六、设计系统与动效/色彩约定
+
+- 页面不许出现颜色字面量、字号 dp、裸时长；全部走 Theme / Space / Radius / Type / MotionDurations
+- 字号一律 sp（跟随系统字体缩放），布局尺寸一律 dp
+- 动效只允许一条曲线 Motion.Ease.softOut；入场 = 淡入 + 8dp 位移，不做旋转与弹跳
+- 禁止常驻/无限动画（会让 uiautomator dump 等不到界面静止）
+- 禁止真模糊（D-02）
+- 状态色不作文本色，用浅底 + 深字
+- 对比度：正文 ≥4.5:1，大字号 ≥3.0:1；新增颜色必须在亮色与暗色下各验一次
+- 新增组件走 Ui.kt，不在页面里手搓样式
+- 退出用 Ease.inCubic，位置互换用 Ease.inOutSoft；入场才用 softOut
+- 触觉只三处：标记待清理（CLOCK_TICK）、批量进回收站（CONFIRM）、切页可选
+- 自绘审核卡边界回弹用位移映射 sign*A*(1-exp(-|drag|/B))，松手 softOut 回 0；不做形变
+- 数字一律等宽字形（tnum），避免列表跳动
+- 路径不省略：可折 2 行，超出用末尾渐隐 + 点击看完整
+- 不做无障碍（产品取舍）；不做平板双列（无设备验证）
+
+- 动效原语：Motion.sequence / parallel / scrollLinked / sharedElement / springApprox
+- 降级开关 Motion.budget（NORMAL/REDUCED/OFF），所有入口先查
+- springApprox 只用于手势释放，日常转场用 softOut
+- 滚动联动是事件驱动（滚动才回调），不许做成每帧回调
+- 树图动画改动必须先存静态像素基线，改完比对

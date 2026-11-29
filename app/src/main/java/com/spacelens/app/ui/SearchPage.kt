@@ -39,10 +39,12 @@ class SearchPage(context: Context) : LinearLayout(context) {
             val path: String,
             val mtime: Long,
             val dir: String,
+            val scoreText: String = "",
     )
 
     var store: NodeStore? = null
     var rootPath: String = ""
+    var tagStore: com.spacelens.app.core.ai.TagStore? = null
     /** 索引加载/扫描期间为 true，搜索页显示「正在载入索引」而不是空结果。 */
     var indexLoading: (() -> Boolean)? = null
     var onOpenLocation: ((Int) -> Unit)? = null
@@ -75,6 +77,14 @@ class SearchPage(context: Context) : LinearLayout(context) {
     private var keepScrollTop = 0
     private val sortRow = LinearLayout(context)
     private val clearBtn = TextView(context)
+    private val semanticBar = LinearLayout(context)
+    private val semanticBtn = TextView(context)
+    private val semanticCancel = TextView(context)
+    private var semanticOn = false
+    private var semanticRunning = false
+    private var semanticElapsed = 0L
+    private var semanticCancelFlag = false
+    private var semanticService: com.spacelens.app.core.ai.SemanticService? = null
 
     init {
         orientation = VERTICAL
@@ -134,6 +144,30 @@ class SearchPage(context: Context) : LinearLayout(context) {
             setPadding(dp(4f), dp(8f), dp(4f), dp(6f))
         }
         addView(status, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        semanticBar.orientation = HORIZONTAL
+        semanticBar.gravity = Gravity.CENTER_VERTICAL
+        semanticBar.visibility = View.GONE
+        semanticBtn.apply {
+            text = "建立语义索引"
+            textSize = 12f
+            setTextColor(Theme.palette.brand)
+            setPadding(dp(12f), dp(7f), dp(12f), dp(7f))
+            background = rounded(Theme.palette.brandSoft, Theme.palette.brand, Radius.SM, 1f)
+            setOnClickListener { confirmBuildIndex() }
+        }
+        semanticBar.addView(semanticBtn, LayoutParams(0, dp(34f), 1f))
+        semanticCancel.apply {
+            text = "中止"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(Theme.palette.danger)
+            setPadding(dp(8f), 0, dp(8f), 0)
+            visibility = View.GONE
+            setOnClickListener { semanticCancelFlag = true }
+        }
+        semanticBar.addView(semanticCancel, LayoutParams(LayoutParams.WRAP_CONTENT, dp(34f)))
+        addView(semanticBar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         clearBtn.apply {
             text = "清空筛选"
@@ -282,6 +316,13 @@ class SearchPage(context: Context) : LinearLayout(context) {
             buildChips()
             refresh()
         }
+        if (semanticAvailable()) {
+            addChip("语义", semanticOn) {
+                semanticOn = !semanticOn
+                buildChips()
+                refresh()
+            }
+        }
     }
 
     private fun addChip(label: String, active: Boolean, click: () -> Unit) {
@@ -294,7 +335,7 @@ class SearchPage(context: Context) : LinearLayout(context) {
             textSize = 11f
             gravity = Gravity.CENTER
             setPadding(dp(11f), dp(6f), dp(11f), dp(6f))
-            setTextColor(if (active) Color.WHITE else Theme.palette.text2)
+            setTextColor(if (active) Theme.color.onBrand else Theme.palette.text2)
             background = rounded(if (active) Theme.palette.brand else Theme.palette.panelSunken,
                     if (active) Theme.palette.brand else Theme.palette.line, Radius.SM, 1f)
             setOnClickListener { click() }
@@ -388,7 +429,7 @@ class SearchPage(context: Context) : LinearLayout(context) {
     }
 
     private fun signature(q: String): String =
-            "$q|${types.sorted().joinToString(",")}|$sizeMode|$timeMode|$sortMode|${store?.count ?: 0}"
+            "$q|${types.sorted().joinToString(",")}|$sizeMode|$timeMode|$sortMode|$semanticOn|${store?.count ?: 0}"
 
     private fun dismissImeIfVisible() {
         val imeVisible = ViewCompat.getRootWindowInsets(this)
@@ -450,6 +491,11 @@ class SearchPage(context: Context) : LinearLayout(context) {
             renderStatus()
             return
         }
+        if (semanticOn) {
+            performSemantic(q, sig)
+            return
+        }
+        semanticBar.visibility = View.GONE
         val gen = seq.incrementAndGet()
         val typeSet = HashSet(types)
         val sm = sizeMode
@@ -532,6 +578,133 @@ class SearchPage(context: Context) : LinearLayout(context) {
         }, "FileLens-Search").start()
     }
 
+    private fun semanticAvailable(): Boolean {
+        val c = com.spacelens.app.core.ai.AiSettings.load(context)
+        return c.enabled && !c.localOnly && c.embedModel.isNotBlank() &&
+                com.spacelens.app.core.ai.KeyVault(context).hasKey()
+    }
+
+    private fun performSemantic(q: String, sig: String) {
+        semanticBar.visibility = View.VISIBLE
+        semanticBtn.visibility = View.VISIBLE
+        semanticCancel.visibility = if (semanticRunning) View.VISIBLE else View.GONE
+        if (q.isBlank()) {
+            hits = emptyList(); total = 0; adapter.notifyDataSetChanged()
+            status.text = "输入一句自然语言，按语义找文件"
+            semanticBtn.text = "建立语义索引"
+            return
+        }
+        val snapshot = store
+        if (snapshot == null || snapshot.count <= 1) {
+            status.text = "先扫描一次，再搜索"
+            return
+        }
+        val service = semanticService ?: com.spacelens.app.core.ai.SemanticService(
+                context, snapshot, rootPath, tagStore).also { semanticService = it }
+        if (!service.available()) {
+            status.text = "语义通道未配置 embedding 模型"
+            semanticBar.visibility = View.GONE
+            return
+        }
+        val count = service.indexCount()
+        if (count == 0) {
+            hits = emptyList(); total = 0; adapter.notifyDataSetChanged()
+            status.text = "语义索引为空；建立后即可按语义搜索"
+            semanticBtn.visibility = View.VISIBLE
+            semanticBtn.text = "建立索引（${service.estimate().first} tokens 估算）"
+            return
+        }
+        status.text = "语义搜索中…"
+        val gen = seq.incrementAndGet()
+        Thread({
+            val result = runCatching { service.search(q) }
+            handler.post {
+                if (gen != seq.get()) return@post
+                val r = result.getOrNull()
+                if (r == null) {
+                    status.text = "语义搜索失败；可重试或改用名称搜索"
+                    return@post
+                }
+                hits = r.ranked.map {
+                    val f = java.io.File(it.doc.path)
+                    Hit(it.doc.node, it.doc.name, f.length(), it.doc.path, it.doc.mtime,
+                            relativeDir(it.doc.path, rootPath),
+                            "名称 %.2f · BM25 %.2f · 向量 %.2f".format(
+                                    it.nameScore, it.bm25Score, it.vectorScore))
+                }
+                total = hits.size
+                hasResult = true
+                lastSignature = sig
+                inFlightSignature = ""
+                adapter.notifyDataSetChanged()
+                status.text = "语义 · $total 项 · 索引 $count 条"
+                semanticBtn.text = "重建索引"
+            }
+        }, "FileLens-Semantic").start()
+    }
+
+    private fun confirmBuildIndex() {
+        if (semanticRunning) return
+        val snapshot = store ?: return
+        val service = semanticService ?: com.spacelens.app.core.ai.SemanticService(
+                context, snapshot, rootPath, tagStore).also { semanticService = it }
+        if (!service.available()) {
+            status.text = "语义通道未配置 embedding 模型"
+            return
+        }
+        val (tokens, cost) = service.estimate()
+        if (com.spacelens.app.core.ai.CostLedger.overBudget(context,
+                        com.spacelens.app.core.ai.AiSettings.load(context))) {
+            status.text = "本月预算已用完，已拒绝建立索引"
+            return
+        }
+        val costText = if (cost > 0f) "约 ¥%.4f".format(cost) else "未填单价，无法估算费用"
+        AlertDialog.Builder(context)
+                .setTitle("建立语义索引")
+                .setMessage("将发送文件名、路径、标签与摘要（最多 512 字/条）。\n" +
+                        "预计 $tokens tokens，$costText。\n不会上传文件内容。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("开始") { _, _ -> startBuild(service) }
+                .show()
+    }
+
+    private fun startBuild(service: com.spacelens.app.core.ai.SemanticService) {
+        if (semanticRunning) return
+        semanticRunning = true
+        semanticCancelFlag = false
+        semanticBar.visibility = View.VISIBLE
+        semanticBtn.visibility = View.GONE
+        semanticCancel.visibility = View.VISIBLE
+        val began = System.currentTimeMillis()
+        status.text = "准备建立语义索引…"
+        Thread({
+            val result = runCatching {
+                service.build(
+                        onProgress = { st ->
+                            handler.post {
+                                val sec = (System.currentTimeMillis() - began) / 1000
+                                status.text = "建立索引 ${st.message} · ${sec}s"
+                            }
+                        },
+                        cancelled = { semanticCancelFlag })
+            }
+            handler.post {
+                semanticRunning = false
+                semanticCancel.visibility = View.GONE
+                semanticBtn.visibility = View.VISIBLE
+                val sec = (System.currentTimeMillis() - began) / 1000
+                status.text = if (result.isSuccess) {
+                    if (semanticCancelFlag) "已中止，已完成部分已保留 · ${sec}s"
+                    else "索引建立完成 · ${service.indexCount()} 条 · ${sec}s"
+                } else {
+                    "建索引失败：${result.exceptionOrNull()?.message ?: "未知错误"}"
+                }
+                semanticBtn.text = "重建索引"
+                refreshNow()
+            }
+        }, "FileLens-SemanticBuild").start()
+    }
+
     private fun renderStatus() {
         if (store == null) {
             status.text = "先扫描一次，再搜索"
@@ -584,14 +757,16 @@ class SearchPage(context: Context) : LinearLayout(context) {
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
             })
-            row.addView(TextView(context).apply {
-                text = "${Fmt.bytes(hit.size)}  ·  ${hit.dir}"
-                textSize = 10f
-                setTextColor(Theme.palette.muted)
-                maxLines = 1
-                ellipsize = android.text.TextUtils.TruncateAt.START
-                setPadding(0, dp(3f), 0, 0)
-            })
+            row.addView(Ui.pathText(context,
+                    "${Fmt.bytes(hit.size)}  ·  ${hit.path}"))
+            if (hit.scoreText.isNotEmpty()) {
+                row.addView(TextView(context).apply {
+                    text = hit.scoreText
+                    textSize = 9f
+                    setTextColor(Theme.palette.brand)
+                    setPadding(0, dp(2f), 0, 0)
+                })
+            }
             val lp = AbsListView.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
             row.layoutParams = lp
             if (position < 8) {

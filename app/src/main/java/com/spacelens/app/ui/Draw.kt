@@ -21,6 +21,8 @@ object Draw {
 
     fun dp(context: Context, v: Float): Float = v * context.resources.displayMetrics.density
     fun sp(context: Context, v: Float): Float = v * context.resources.displayMetrics.scaledDensity
+    fun sp(v: Float): Float = v * android.content.res.Resources.getSystem()
+            .displayMetrics.scaledDensity
 
     fun fill(color: Int): Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -66,7 +68,7 @@ object Draw {
 
     fun softShadow(canvas: Canvas, rect: RectF, radius: Float, d: Float) {
         val p = Theme.palette
-        val base = if (p.dark) 0xFF000000.toInt() else 0xFF0F172A.toInt()
+        val base = if (p.dark) Theme.color.shadow else Theme.palette.text
         val layers = if (p.dark) 4 else 3
         for (i in layers downTo 1) {
             val grow = i * 1.4f * d

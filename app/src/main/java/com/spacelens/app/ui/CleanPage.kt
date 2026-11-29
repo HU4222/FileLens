@@ -177,7 +177,7 @@ class CleanPage(context: Context) : LinearLayout(context) {
     private fun styleSegments() {
         for ((i, chip) in arrayOf(dupChip, appChip, garbageChip, similarChip).withIndex()) {
             val active = i == segment
-            chip.setTextColor(if (active) Color.WHITE else Theme.palette.text2)
+            chip.setTextColor(if (active) Theme.color.onBrand else Theme.palette.text2)
             chip.background = rounded(if (active) Theme.palette.brand else Theme.palette.panelSunken,
                     if (active) Theme.palette.brand else Theme.palette.line, Radius.PILL)
         }
@@ -256,7 +256,7 @@ class CleanPage(context: Context) : LinearLayout(context) {
         }
         start.text = "开始检查"
         start.textSize = 12f
-        start.setTextColor(Color.WHITE)
+        start.setTextColor(Theme.color.onBrand)
         start.background = rounded(Theme.palette.brand, Theme.palette.brand, Radius.PILL)
         start.setOnClickListener { startScan() }
         cancel.text = "取消"
@@ -286,7 +286,7 @@ class CleanPage(context: Context) : LinearLayout(context) {
         delete.apply {
             text = "删除选中（进回收站）"
             textSize = 13f
-            setTextColor(Color.WHITE)
+            setTextColor(Theme.color.onBrand)
             background = rounded(Theme.palette.danger, Theme.palette.danger, Radius.PILL)
             setOnClickListener { confirmDelete() }
         }
@@ -346,7 +346,7 @@ class CleanPage(context: Context) : LinearLayout(context) {
         val goto = Button(context).apply {
             text = "去授权"
             textSize = 12f
-            setTextColor(Color.WHITE)
+            setTextColor(Theme.color.onBrand)
             background = rounded(Theme.palette.brand, Theme.palette.brand, Radius.PILL)
             setOnClickListener { openUsageSettings() }
         }
@@ -467,7 +467,7 @@ class CleanPage(context: Context) : LinearLayout(context) {
         garbageDelete.apply {
             text = "删除选中（进回收站）"
             textSize = 13f
-            setTextColor(Color.WHITE)
+            setTextColor(Theme.color.onBrand)
             background = rounded(Theme.palette.danger, Theme.palette.danger, Radius.PILL)
             isEnabled = false
             setOnClickListener { confirmGarbageDelete() }
@@ -724,7 +724,7 @@ class CleanPage(context: Context) : LinearLayout(context) {
         shizukuAction.setOnClickListener { onShizukuAction() }
         clearCache.text = "清缓存"
         clearCache.textSize = 11.5f
-        clearCache.setTextColor(Color.WHITE)
+        clearCache.setTextColor(Theme.color.onBrand)
         clearCache.background = rounded(Theme.palette.brand, Theme.palette.brand, Radius.PILL)
         clearCache.isEnabled = false
         clearCache.setOnClickListener { confirmClearCache() }
@@ -923,7 +923,7 @@ class CleanPage(context: Context) : LinearLayout(context) {
     private fun styleSort() {
         for ((i, chip) in arrayOf(sortTotal, sortCache).withIndex()) {
             val active = (i == 1) == sortByCache
-            chip.setTextColor(if (active) Color.WHITE else Theme.palette.text2)
+            chip.setTextColor(if (active) Theme.color.onBrand else Theme.palette.text2)
             chip.background = rounded(if (active) Theme.palette.brand else Theme.palette.panelSunken,
                     if (active) Theme.palette.brand else Theme.palette.line, Radius.SM)
         }

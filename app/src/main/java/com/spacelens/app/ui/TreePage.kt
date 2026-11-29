@@ -484,13 +484,13 @@ class TreePage(context: Context) : FrameLayout(context) {
                             14f * d, p.danger, 1.8f * d)
                 } else {
                     Draw.icon(canvas, Icon.REFRESH, scanRect.centerX(), scanRect.centerY(),
-                            16f * d, 0xFFFFFFFF.toInt(), 1.8f * d)
+                            16f * d, Theme.color.mediaText, 1.8f * d)
                 }
             } else {
                 canvas.drawRoundRect(scanRect, scanRect.height() / 2f, scanRect.height() / 2f,
                         Draw.fill(if (scanning) Theme.alpha(p.danger, 32) else p.brand))
                 val sp = Draw.text(context, 10.5f,
-                        if (scanning) p.danger else 0xFFFFFFFF.toInt(), medium = true, align = Paint.Align.CENTER)
+                        if (scanning) p.danger else Theme.color.mediaText, medium = true, align = Paint.Align.CENTER)
                 canvas.drawText(if (scanning) "停止" else if (s != null && s.count > 1) "重扫" else "扫描",
                         scanRect.centerX(), scanRect.centerY() + 3.8f * d, sp)
             }
@@ -637,7 +637,7 @@ class TreePage(context: Context) : FrameLayout(context) {
                     style = Paint.Style.STROKE
                     strokeWidth = 1.8f * d
                     strokeCap = Paint.Cap.ROUND
-                    color = android.graphics.Color.BLACK
+                    color = Theme.color.icon
                 })
             }
         }

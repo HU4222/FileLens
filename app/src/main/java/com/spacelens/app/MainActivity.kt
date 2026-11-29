@@ -53,7 +53,10 @@ import com.spacelens.app.ui.DetailPane
 import com.spacelens.app.ui.Dialogs
 import com.spacelens.app.ui.DirPicker
 import com.spacelens.app.ui.CategoryPage
+import com.spacelens.app.ui.DesignGalleryPage
 import com.spacelens.app.ui.AlbumReviewPage
+import com.spacelens.app.ui.AiChatPage
+import com.spacelens.app.ui.MemoryPage
 import com.spacelens.app.ui.SamplePickerPage
 import com.spacelens.app.ui.FpsHudView
 import com.spacelens.app.ui.FrameStats
@@ -90,6 +93,7 @@ class MainActivity : Activity() {
 
     private lateinit var prefs: Prefs
     private lateinit var root: FrameLayout
+    private lateinit var statusScrim: View
     private lateinit var shell: ResponsiveShell
     private lateinit var navRail: NavRail
     private lateinit var detailPane: DetailPane
@@ -225,7 +229,22 @@ class MainActivity : Activity() {
     /** 仅 Debug：adb --es flPage <page> 直接落到目标页，测试脚手架，Release 不生效。 */
     private fun applyDebugIntent() {
         if (!com.spacelens.app.BuildConfig.DEBUG) return
-        when (intent?.getStringExtra("flPage")) {
+        if (intent?.getBooleanExtra("flMockAi", false) == true) {
+            com.spacelens.app.core.ai.AiSettings.save(this,
+                    com.spacelens.app.core.ai.AiConfig(
+                            baseUrl = "http://10.0.2.2:8765/v1",
+                            chatModel = "mock-chat",
+                            embedModel = "mock-embed",
+                            enabled = true,
+                            localOnly = false,
+                            monthlyBudget = 0f))
+            com.spacelens.app.core.ai.KeyVault(this).apiKey = "sk-mock-key"
+        }
+        if (intent?.getBooleanExtra("flMotionOff", false) == true) {
+            com.spacelens.app.ui.Motion.budget = com.spacelens.app.ui.Motion.Budget.OFF
+        }
+        if (intent?.getStringExtra("flPage") != null) {
+            when (intent?.getStringExtra("flPage")) {
             "space" -> selectTab(0, true)
             "search" -> selectTab(1, true)
             "clean" -> {
@@ -248,6 +267,37 @@ class MainActivity : Activity() {
             "crash" -> showCrashLogPage()
             "category" -> showCategoryPage()
             "album" -> showSamplePicker()
+            "memory" -> showMemoryPage()
+            "chat" -> showChatPage()
+            "gallery" -> showDesignGallery()
+        }
+        }
+        if (intent?.getBooleanExtra("flChatAuto", false) == true) {
+            root.postDelayed({ chatPage?.debugSend("find download files") }, 1800L)
+        }
+        if (intent?.getBooleanExtra("flSemanticBuild", false) == true) {
+            root.postDelayed({
+                val s = store
+                if (s == null) {
+                    android.util.Log.w("FileLensSemantic", "no store")
+                } else {
+                    Thread({
+                        runCatching {
+                            val svc = com.spacelens.app.core.ai.SemanticService(
+                                    this, s, rootPath(), tagStore)
+                            svc.build(
+                                    onProgress = { st ->
+                                        android.util.Log.i("FileLensSemantic",
+                                                "${st.message} ${st.done}/${st.total}")
+                                    },
+                                    cancelled = { false })
+                            android.util.Log.i("FileLensSemantic", "done count=${svc.indexCount()}")
+                        }.onFailure {
+                            android.util.Log.w("FileLensSemantic", "failed ${it.javaClass.simpleName} ${it.message}")
+                        }
+                    }, "FileLensSemanticDebug").start()
+                }
+            }, 2500L)
         }
         intent?.getStringExtra("flPhashDir")?.let {
             AiBench.runPhash(it, logHashes = !intent.getBooleanExtra("flPhashQuiet", false))
@@ -324,6 +374,8 @@ class MainActivity : Activity() {
         settingsPage = SettingsPage(this)
         settingsPage.onTrash = { showTrashPage() }
         settingsPage.onTags = { showCategoryPage() }
+        settingsPage.onMemory = { showMemoryPage() }
+        settingsPage.onChat = { showChatPage() }
         settingsPage.onCrashLog = { showCrashLogPage() }
         settingsPage.onClose = { selectTab(if (previousTab in 0..3) previousTab else 0, true) }
         settingsPage.onRequestCamera = {
@@ -504,6 +556,7 @@ class MainActivity : Activity() {
             searchPage.onShown()
         }
         searchPage.store = store
+        searchPage.tagStore = tagStore
         searchPage.onPreview = { node ->
             showPreview(listOf(store.absolutePathOf(rootPath(), node)), 0)
         }
@@ -539,12 +592,31 @@ class MainActivity : Activity() {
 
     private fun installInsets() {
         root.setOnApplyWindowInsetsListener { _, insets ->
-            shell.setPadding(0, insets.systemWindowInsetTop, 0, insets.systemWindowInsetBottom)
-            treeOverlay.setPadding(0, insets.systemWindowInsetTop, 0, insets.systemWindowInsetBottom)
-            benchOverlay.setPadding(0, insets.systemWindowInsetTop, 0, insets.systemWindowInsetBottom)
+            val compat = androidx.core.view.WindowInsetsCompat.toWindowInsetsCompat(insets)
+            val s = com.spacelens.app.ui.Insets.of(compat, ime = true,
+                    density = resources.displayMetrics.density)
+            if (!::statusScrim.isInitialized) {
+                statusScrim = View(this).apply {
+                    isClickable = false
+                    setBackgroundColor(Theme.palette.panel)
+                }
+                root.addView(statusScrim, FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT, 0))
+            }
+            statusScrim.layoutParams = (statusScrim.layoutParams as FrameLayout.LayoutParams).apply {
+                height = s.top
+            }.also { statusScrim.layoutParams = it }
+            statusScrim.visibility = if (s.top > 0) View.VISIBLE else View.GONE
+            shell.setPadding(s.left, s.top, s.right, s.bottom)
+            treeOverlay.setPadding(s.left, s.top, s.right, s.bottom)
+            benchOverlay.setPadding(s.left, s.top, s.right, s.bottom)
             insets
         }
         root.requestApplyInsets()
+        com.spacelens.app.ui.Motion.scrollLinked(overviewPage.scrollHost,
+                0..(120 * resources.displayMetrics.density).toInt()) { p ->
+            topBar.collapse = p
+        }
     }
 
     private fun applyBreakpoint() {
@@ -567,6 +639,7 @@ class MainActivity : Activity() {
         visibleTab = i
         hideTreeOverlay()
         hideBenchOverlay()
+        topBar.collapse = 0f
         updateTopBar(i)
         shell.setTab(i)
         navRail.setSelected(i.coerceIn(0, 3))
@@ -620,6 +693,7 @@ class MainActivity : Activity() {
         page.onCrashLog = { showCrashLogPage() }
         dialog.setContentView(page)
         dialog.show()
+        com.spacelens.app.ui.Insets.applyDialog(dialog, ime = false)
     }
 
 
@@ -654,6 +728,7 @@ class MainActivity : Activity() {
         dialog.setContentView(page)
         previewDialog = dialog
         dialog.show()
+        com.spacelens.app.ui.Insets.applyDialog(dialog, ime = false)
     }
 
     // ---------------------------------------------------------------- 1.4.1 原生文件操作
@@ -872,7 +947,13 @@ class MainActivity : Activity() {
     private var albumDialog: android.app.Dialog? = null
     private var albumPage: AlbumReviewPage? = null
     private var albumPending: ((Boolean) -> Unit)? = null
+    private var memoryDialog: android.app.Dialog? = null
+    private var memoryPage: MemoryPage? = null
+    private var chatDialog: android.app.Dialog? = null
+    private var chatPage: AiChatPage? = null
+    private var galleryDialog: android.app.Dialog? = null
     private val REQ_ALBUM_MEDIA = 4422
+    private val REQ_WORKSPACE = 4423
 
     private fun showTrashPage() {
         try {
@@ -891,6 +972,7 @@ class MainActivity : Activity() {
             }
             trashPage?.onShown()
             trashDialog?.show()
+            trashDialog?.let { com.spacelens.app.ui.Insets.applyDialog(it) }
         } catch (t: Throwable) {
             android.util.Log.e("FileLensTrash", "open trash failed", t)
             toast("回收站打开失败")
@@ -921,9 +1003,71 @@ class MainActivity : Activity() {
             categoryPage?.tagStore = tagStore
             categoryPage?.onShown()
             categoryDialog?.show()
+            categoryDialog?.let { com.spacelens.app.ui.Insets.applyDialog(it) }
         } catch (t: Throwable) {
             android.util.Log.e("FileLensTags", "open category failed", t)
             toast("标签分类打开失败")
+        }
+    }
+
+    private fun showDesignGallery() {
+        if (!com.spacelens.app.BuildConfig.DEBUG) return
+        val dialog = android.app.Dialog(this,
+                android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val page = DesignGalleryPage(this)
+        page.onClose = { dialog.dismiss() }
+        dialog.setContentView(page)
+        galleryDialog = dialog
+        dialog.show()
+        com.spacelens.app.ui.Insets.applyDialog(dialog, ime = false)
+    }
+
+    private fun showMemoryPage() {        try {
+            val dialog = android.app.Dialog(this,
+                    android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+            val page = MemoryPage(this)
+            page.onClose = { dialog.dismiss() }
+            page.onPickWorkspace = { pickWorkspace() }
+            dialog.setContentView(page)
+            memoryDialog = dialog
+            memoryPage = page
+            dialog.show()
+        com.spacelens.app.ui.Insets.applyDialog(dialog, ime = false)
+        } catch (t: Throwable) {
+            toast("记忆页打开失败")
+        }
+    }
+
+    private fun pickWorkspace() {
+        try {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION), REQ_WORKSPACE)
+        } catch (_: Throwable) {
+            toast("系统文件选择器不可用")
+        }
+    }
+
+    private fun showChatPage() {        try {
+            val cfg = com.spacelens.app.core.ai.AiSettings.load(this)
+            if (!cfg.enabled || cfg.localOnly) {
+                toast("AI 未启用或已开启仅本地模式")
+                return
+            }
+            val dialog = android.app.Dialog(this,
+                    android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+            val page = AiChatPage(this)
+            page.store = store
+            page.rootPath = rootPath()
+            page.onClose = { dialog.dismiss() }
+            dialog.setContentView(page)
+            chatDialog = dialog
+            chatPage = page
+            dialog.show()
+        com.spacelens.app.ui.Insets.applyDialog(dialog, ime = true)
+        } catch (t: Throwable) {
+            toast("AI 对话打开失败")
         }
     }
 
@@ -973,6 +1117,7 @@ class MainActivity : Activity() {
             sampleDialog = dialog
             samplePage = page
             dialog.show()
+        com.spacelens.app.ui.Insets.applyDialog(dialog, ime = false)
         } catch (t: Throwable) {
             android.util.Log.e("FileLensAlbum", "open sample picker failed", t)
             toast("相册整理打开失败")
@@ -1004,6 +1149,7 @@ class MainActivity : Activity() {
             albumDialog = dialog
             albumPage = page
             dialog.show()
+        com.spacelens.app.ui.Insets.applyDialog(dialog, ime = false)
             if (intent?.getBooleanExtra("flAlbumDemoStates", false) == true) {
                 root.postDelayed({
                     val all = session.groups.flatMap { it.entries }
@@ -1339,6 +1485,13 @@ class MainActivity : Activity() {
         if (requestCode == TransferPage.REQ_FILE || requestCode == TransferPage.REQ_SCAN) {
             if (::transferPage.isInitialized) {
                 transferPage.onActivityResult(requestCode, resultCode, data)
+            }
+            return
+        }
+        if (requestCode == REQ_WORKSPACE) {
+            if (resultCode == RESULT_OK && data?.data != null) {
+                com.spacelens.app.core.ai.Workspace(this).rememberTree(data)
+                toast("外部工作区已连接")
             }
             return
         }
@@ -2267,12 +2420,13 @@ class MainActivity : Activity() {
             window.navigationBarColor = p.bg
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
-        var flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-        if (!p.dark) flags = flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-        if (!p.dark && Build.VERSION.SDK_INT >= 26) {
-            flags = flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !p.dark
+            isAppearanceLightNavigationBars = !p.dark
         }
-        window.decorView.systemUiVisibility = flags
+        if (::statusScrim.isInitialized) {
+            statusScrim.setBackgroundColor(p.panel)
+        }
         if (Build.VERSION.SDK_INT >= 29) {
             window.isStatusBarContrastEnforced = false
             window.isNavigationBarContrastEnforced = false

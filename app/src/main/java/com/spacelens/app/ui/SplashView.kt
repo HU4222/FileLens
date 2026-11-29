@@ -56,7 +56,7 @@ class SplashView(context: Context) : View(context) {
                 intArrayOf(p.brand, p.brand2), null, Shader.TileMode.CLAMP)
         canvas.drawRoundRect(mark, 24f * d * scale, 24f * d * scale, paint)
         paint.shader = null
-        paint.color = 0xFFFFFFFF.toInt()
+        paint.color = Theme.color.mediaText
         val t = size * 0.19f
         val g = size * 0.055f
         val ox = -size * 0.30f

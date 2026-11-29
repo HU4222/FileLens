@@ -98,7 +98,7 @@ class AlbumReviewPage(
         val card = FrameLayout(context)
         image.apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
-            setBackgroundColor(Color.BLACK)
+            setBackgroundColor(Theme.color.mediaBg)
         }
         card.addView(image, FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
@@ -122,6 +122,8 @@ class AlbumReviewPage(
             onRight = { session.next(); refresh() }
             onUp = { mark(AlbumSession.State.PENDING) }
             onDown = { mark(AlbumSession.State.KEEP) }
+            onDrag = { dy -> card.translationY = rubber(dy) }
+            onRelease = { resetCard(card) }
         }
         card.addView(swipe, FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
@@ -170,7 +172,7 @@ class AlbumReviewPage(
             text = "执行待清理（0）"
             textSize = 13f
             typeface = Draw.SANS_MEDIUM
-            setTextColor(Color.WHITE)
+            setTextColor(Theme.color.onBrand)
             background = rounded(Theme.palette.danger, Theme.palette.danger, 999f)
             setOnClickListener { confirmBatch() }
         }
@@ -204,6 +206,9 @@ class AlbumReviewPage(
     private fun mark(state: AlbumSession.State) {
         val entry = session.currentEntry ?: return
         session.mark(entry.image, state)
+        if (state == AlbumSession.State.PENDING) {
+            performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+        }
         val moved = session.next()
         refresh()
         if (!moved) toast(if (state == AlbumSession.State.PENDING) "已标记待清理" else "已标记保留")
@@ -234,7 +239,7 @@ class AlbumReviewPage(
             AlbumSession.State.KEEP -> "保留"
             AlbumSession.State.TRASHED -> "已移入回收站"
         }
-        stateBadge.setTextColor(if (st == AlbumSession.State.PENDING) Color.WHITE else color)
+        stateBadge.setTextColor(if (st == AlbumSession.State.PENDING) Theme.color.onBrand else color)
         stateBadge.background = rounded(
                 if (st == AlbumSession.State.PENDING) Theme.palette.danger else Theme.palette.panelSunken,
                 color, 999f)
@@ -358,6 +363,11 @@ class AlbumReviewPage(
             android.util.Log.w("FileLensAlbum", "batch skipped=${skipped.size} valid=0")
             showTrashResult(false, 0, skipped.size, 0)
             return
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM)
+        } else {
+            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
         }
         android.util.Log.i("FileLensAlbum", "batch valid=${valid.size} skipped=${skipped.size}")
         onTrashRequested?.invoke(valid, skipped)
@@ -492,6 +502,7 @@ class AlbumReviewPage(
         setTextColor(Theme.palette.text2)
         background = rounded(Theme.palette.panelSunken, Theme.palette.line, 999f)
         setOnClickListener { click() }
+        Motion.pressable(this)
     }
 
     private fun actionButton(text: String, primary: Boolean, click: () -> Unit): TextView =
@@ -499,12 +510,13 @@ class AlbumReviewPage(
                 this.text = text
                 textSize = 13f
                 gravity = Gravity.CENTER
-                setTextColor(if (primary) Color.WHITE else Theme.palette.muted)
+                setTextColor(if (primary) Theme.color.onBrand else Theme.palette.muted)
                 background = rounded(
                         if (primary) Theme.palette.danger else Theme.palette.panelSunken,
                         if (primary) Theme.palette.danger else Theme.palette.line, 999f)
                 setPadding(dp(14f), dp(9f), dp(14f), dp(9f))
                 setOnClickListener { click() }
+                Motion.pressable(this)
             }
 
     private fun loadThumb(view: ImageView, path: String, pool: ExecutorService? = null) {
@@ -561,6 +573,26 @@ class AlbumReviewPage(
             }
 
     private fun dp(v: Float): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun rubber(drag: Float): Float {
+        val sign = if (drag < 0) -1f else 1f
+        val a = 32f * resources.displayMetrics.density
+        val b = 90f * resources.displayMetrics.density
+        return sign * a * (1f - kotlin.math.exp(-Math.abs(drag) / b))
+    }
+
+    private fun resetCard(card: View) {
+        val start = card.translationY
+        if (start == 0f) return
+        val scale = Motion.animationScale(card)
+        if (scale <= 0f) {
+            card.translationY = 0f
+            return
+        }
+        Motion.tween((MotionDurations.ITEM * scale).toInt(), Ease::softOut, { t ->
+            card.translationY = start * (1f - t)
+        })
+    }
 }
 
 private class SwipeOverlay(context: Context) : View(context) {
@@ -568,6 +600,8 @@ private class SwipeOverlay(context: Context) : View(context) {
     var onRight: (() -> Unit)? = null
     var onUp: (() -> Unit)? = null
     var onDown: (() -> Unit)? = null
+    var onDrag: ((Float) -> Unit)? = null
+    var onRelease: (() -> Unit)? = null
     private var x0 = 0f
     private var y0 = 0f
     private val threshold = 80f * resources.displayMetrics.density
@@ -579,9 +613,16 @@ private class SwipeOverlay(context: Context) : View(context) {
                 y0 = event.y
                 return true
             }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = event.x - x0
+                val dy = event.y - y0
+                if (abs(dy) > abs(dx)) onDrag?.invoke(dy)
+                return true
+            }
             MotionEvent.ACTION_UP -> {
                 val dx = event.x - x0
                 val dy = event.y - y0
+                onRelease?.invoke()
                 if (abs(dx) > abs(dy) && abs(dx) > threshold) {
                     if (dx < 0) onLeft?.invoke() else onRight?.invoke()
                     return true
@@ -590,6 +631,10 @@ private class SwipeOverlay(context: Context) : View(context) {
                     if (dy < 0) onUp?.invoke() else onDown?.invoke()
                     return true
                 }
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                onRelease?.invoke()
                 return true
             }
         }

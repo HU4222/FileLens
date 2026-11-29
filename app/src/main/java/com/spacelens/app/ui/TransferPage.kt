@@ -334,7 +334,7 @@ class TransferPage(context: Context) : FrameLayout(context) {
         val retry = Button(context).apply {
             text = "重试"
             textSize = 12f
-            setTextColor(Color.WHITE)
+            setTextColor(Theme.color.onBrand)
             background = rounded(Theme.palette.brand, Theme.palette.brand, Radius.PILL)
             setOnClickListener {
                 errorView.visibility = GONE
@@ -372,7 +372,7 @@ class TransferPage(context: Context) : FrameLayout(context) {
         val openBtn = Button(context).apply {
             text = "开启传输服务"
             textSize = 13f
-            setTextColor(Color.WHITE)
+            setTextColor(Theme.color.onBrand)
             background = rounded(Theme.palette.brand, Theme.palette.brand, Radius.PILL)
             setOnClickListener {
                 pendingShowPanel = true
@@ -450,7 +450,7 @@ class TransferPage(context: Context) : FrameLayout(context) {
                 text = satNames[i]
                 textSize = 10f
                 gravity = Gravity.END or Gravity.CENTER_VERTICAL
-                setTextColor(Color.WHITE)
+                setTextColor(Theme.color.onBrand)
                 setPadding(dp(8f), dp(4f), dp(8f), dp(4f))
                 background = rounded(Color.argb(89, 0, 0, 0),
                         Color.TRANSPARENT, 8f)
@@ -858,7 +858,7 @@ class TransferPage(context: Context) : FrameLayout(context) {
         startBtn.apply {
             text = "启动服务"
             textSize = 12.5f
-            setTextColor(Color.WHITE)
+            setTextColor(Theme.color.onBrand)
             background = rounded(Theme.palette.brand, Theme.palette.brand, Radius.PILL)
             setOnClickListener { startService() }
         }
@@ -867,7 +867,7 @@ class TransferPage(context: Context) : FrameLayout(context) {
         stopBtn.apply {
             text = "停止服务"
             textSize = 12.5f
-            setTextColor(Color.WHITE)
+            setTextColor(Theme.color.onBrand)
             background = rounded(Theme.palette.danger, Theme.palette.danger, Radius.PILL)
             setOnClickListener { confirmStop() }
         }
@@ -1275,7 +1275,7 @@ class TransferPage(context: Context) : FrameLayout(context) {
         val bmp = Bitmap.createBitmap(matrix.width, matrix.height, Bitmap.Config.ARGB_8888)
         for (y in 0 until matrix.height) {
             for (x in 0 until matrix.width) {
-                bmp.setPixel(x, y, if (matrix[x, y]) Color.BLACK else Color.WHITE)
+                bmp.setPixel(x, y, if (matrix[x, y]) Theme.color.mediaBg else Theme.color.mediaText)
             }
         }
         bmp

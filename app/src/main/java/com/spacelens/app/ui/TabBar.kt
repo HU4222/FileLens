@@ -30,6 +30,7 @@ class TabBar(context: Context) : View(context) {
     private var pressScale = 1f
     private var pressAlpha = 1f
     private var pressAnim: Motion.Animation? = null
+    private var indicatorAnim: Motion.Animation? = null
     private var downX = 0f
     private var downY = 0f
     private var moved = false
@@ -66,25 +67,50 @@ class TabBar(context: Context) : View(context) {
 
     fun setPage(index: Int, animate: Boolean) {
         val target = index.coerceIn(0, labels.size - 1)
+        val same = target == selected
         selected = target
         if (!animate) {
+            if (same && indicatorAnim != null) return
+            indicatorAnim?.cancel()
+            indicatorAnim = null
             progress = target.toFloat()
             invalidate()
+            return
         }
-        // animate=true 时不自己动：等 SwipePager 的 onProgress 逐帧喂进度。
+        indicatorAnim?.cancel()
+        indicatorAnim = null
+        val scale = Motion.animationScale(this)
+        if (scale <= 0f) {
+            progress = target.toFloat()
+            invalidate()
+        } else {
+            val from = progress
+            indicatorAnim = Motion.tween((MotionDurations.INDICATOR * scale).toInt(),
+                    Ease::softOut, { t ->
+                progress = from + (target - from) * t
+                invalidate()
+            }, {
+                progress = target.toFloat()
+                invalidate()
+                indicatorAnim = null
+            })
+        }
     }
 
     /** 跟手：pager 拖动/收口时实时移动指示器。 */
     fun setSwipeProgress(p: Float) {
+        if (indicatorAnim != null) return
         progress = p.coerceIn(0f, (labels.size - 1).toFloat())
         invalidate()
     }
 
     fun finishSwipe(index: Int) {
         selected = index.coerceIn(0, labels.size - 1)
-        // pager 的最后一帧 onProgress 已到终点，这里只兜底对齐，不再补动画。
-        progress = selected.toFloat()
-        invalidate()
+        // 点击切页时让 setPage 的 180ms 动画继续跑完；只有手势拖动才直接对齐。
+        if (indicatorAnim == null) {
+            progress = selected.toFloat()
+            invalidate()
+        }
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -103,7 +129,7 @@ class TabBar(context: Context) : View(context) {
         val radius = barH / 2f
         Draw.softShadow(canvas, capsule, radius, d)
         Glass.draw(canvas, capsule, radius, dark,
-                Color.argb(33, 255, 255, 255), density = d)
+                Theme.alpha(p.panel, 235), density = d)
         canvas.drawRoundRect(capsule, radius, radius,
                 Draw.fill(Color.argb(31, 18, 18, 28)))
         canvas.drawLine(capsule.left + radius, capsule.top + 0.5f * d,
@@ -114,8 +140,8 @@ class TabBar(context: Context) : View(context) {
         val off = IntArray(2)
         getLocationOnScreen(off)
         com.spacelens.app.debug.ControlRegistry.clear("tabbar")
-        val selectedColor = 0xFFB7B4FF.toInt()
-        val selectedText = 0xFFEEF2FF.toInt()
+        val selectedColor = Theme.palette.brand2
+        val selectedText = Theme.palette.text
         for (i in labels.indices) {
             val cx = contentLeft() + iw * (i + 0.5f)
             com.spacelens.app.debug.ControlRegistry.put("tabbar", "tab:" + labels[i],
@@ -123,8 +149,8 @@ class TabBar(context: Context) : View(context) {
                     cx + iw / 2f + off[0], capsule.bottom + off[1]))
             val k = 1f - abs(progress - i).coerceIn(0f, 1f)
             val pressed = pressIndex == i
-            val color = Theme.blend(0xFF8F9AB5.toInt(), selectedColor, k)
-            val textColor = Theme.blend(0xFF8F9AB5.toInt(), selectedText, k)
+            val color = Theme.blend(Theme.palette.muted, selectedColor, k)
+            val textColor = Theme.blend(Theme.palette.muted, selectedText, k)
             val size = (18f + 2f * k) * d
             val stroke = (1.5f + 0.5f * k) * d
             val alpha = if (pressed) (255 * pressAlpha).toInt() else 255

@@ -48,7 +48,7 @@ class PreviewPage(
 
     init {
         orientation = VERTICAL
-        setBackgroundColor(Color.BLACK)
+        setBackgroundColor(Theme.color.mediaBg)
         val top = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16f), dp(10f), dp(8f), dp(8f))
@@ -57,7 +57,7 @@ class PreviewPage(
             textSize = 14f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.MIDDLE
-            setTextColor(Color.WHITE)
+            setTextColor(Theme.color.mediaText)
         }
         top.addView(name, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         top.addView(button("关闭") { onClose?.invoke() })
@@ -69,6 +69,7 @@ class PreviewPage(
             gravity = Gravity.CENTER
             setPadding(0, dp(8f), 0, dp(12f))
         }
+        tools.addView(button("摘要") { summaryCurrent() })
         tools.addView(button("改名") { renameCurrent() })
         tools.addView(button("删除") { deleteCurrent() })
         tools.addView(button("分享") { shareCurrent() })
@@ -165,7 +166,7 @@ class PreviewPage(
             text = "$message\n${paths[index]}"
             textSize = 14f
             gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
+            setTextColor(Theme.color.mediaText)
         }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         stage.addView(button("用其他应用打开") { openCurrent() })
     }
@@ -193,7 +194,7 @@ class PreviewPage(
         val tv = TextView(context).apply {
             this.text = text
             textSize = 12f
-            setTextColor(Color.WHITE)
+            setTextColor(Theme.color.mediaText)
             typeface = android.graphics.Typeface.MONOSPACE
             setTextIsSelectable(true)
             setPadding(dp(12f), dp(12f), dp(12f), dp(12f))
@@ -232,7 +233,7 @@ class PreviewPage(
                 val w = 1200
                 val h = (w.toFloat() * page.height / page.width).toInt()
                 val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                bmp.eraseColor(Color.WHITE)
+                bmp.eraseColor(Theme.color.mediaText)
                 page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                 pdfView?.setImageBitmap(bmp)
             }
@@ -244,9 +245,61 @@ class PreviewPage(
             text = "该类型暂不支持预览\n${f.name}"
             textSize = 14f
             gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
+            setTextColor(Theme.color.mediaText)
         }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         stage.addView(button("用其他应用打开") { openCurrent() })
+    }
+
+    private fun summaryCurrent() {
+        val path = paths.getOrNull(index) ?: return
+        val service = com.spacelens.app.core.ai.SummaryService(context)
+        val ws = com.spacelens.app.core.ai.Workspace(context)
+        val box = android.widget.EditText(context).apply {
+            setText(ws.summary(path).orEmpty())
+            hint = "摘要会存到本地工作区，并可回灌语义索引"
+            textSize = 13f
+            minLines = 6
+            setTextColor(Theme.color.mediaText)
+            setHintTextColor(Color.GRAY)
+            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+        }
+        var cancelable: com.spacelens.app.core.ai.ApiClient.Cancelable? = null
+        val dialog = android.app.AlertDialog.Builder(context)
+                .setTitle("生成摘要")
+                .setView(box)
+                .setNegativeButton("关闭") { _, _ -> cancelable?.cancel() }
+                .setNeutralButton("保存修改") { _, _ ->
+                    val text = box.text.toString().trim()
+                    if (text.isNotEmpty()) {
+                        service.saveEdited(path, text)
+                        android.widget.Toast.makeText(context, "摘要已保存", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
+                .setPositiveButton("生成", null)
+                .create()
+        dialog.setOnShowListener {
+            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)
+                    .setOnClickListener {
+                        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).isEnabled = false
+                        box.setText("")
+                        cancelable = service.generate(path,
+                                onDelta = { delta -> box.post { box.append(delta) } },
+                                onDone = { text ->
+                                    box.post {
+                                        box.setText(text)
+                                        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).isEnabled = true
+                                    }
+                                },
+                                onError = { msg ->
+                                    box.post {
+                                        android.widget.Toast.makeText(context, msg,
+                                                android.widget.Toast.LENGTH_SHORT).show()
+                                        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).isEnabled = true
+                                    }
+                                })
+                    }
+        }
+        dialog.show()
     }
 
     private fun renameCurrent() {
@@ -348,6 +401,7 @@ class PreviewPage(
         setTextColor(Theme.palette.brand)
         setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
         setOnClickListener { click() }
+        Motion.pressable(this)
     }
 
     private fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()

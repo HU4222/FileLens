@@ -107,7 +107,7 @@ class MinePage(context: Context) : FrameLayout(context) {
                     intArrayOf(p.brand, p.brand2), null, android.graphics.Shader.TileMode.CLAMP)
             canvas.drawRoundRect(mark, 13f * d, 13f * d, grad)
             grad.shader = null
-            grad.color = 0xFFFFFFFF.toInt()
+            grad.color = Theme.color.mediaText
             val t = mark.width() * 0.18f
             val g = mark.width() * 0.06f
             val ox = mark.left + mark.width() * 0.20f

@@ -69,7 +69,7 @@ class NavRail(context: Context) : View(context) {
                 intArrayOf(p.brand, p.brand2), null, Shader.TileMode.CLAMP)
         canvas.drawRoundRect(mark, 10f * d, 10f * d, grad)
         grad.shader = null
-        grad.color = 0xFFFFFFFF.toInt()
+        grad.color = Theme.color.mediaText
         val tile = size * 0.19f
         val gap = size * 0.055f
         val ox = mark.left + size * 0.20f

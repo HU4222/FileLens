@@ -32,8 +32,13 @@ class OverviewPage(context: Context) : FrameLayout(context) {
     var onSettings: (() -> Unit)? = null
 
     private val scroll = ScrollView(context)
+    val scrollHost: View get() = scroll
     private val content = Content(context)
     private val scanGate = TextView(context)
+    private val refreshIndicator = TextView(context)
+    private var pullDownY = 0f
+    private var pulling = false
+    private val touchSlop = android.view.ViewConfiguration.get(context).scaledTouchSlop
 
     private var totalBytes = 0L
     private var freeBytes = 0L
@@ -54,6 +59,14 @@ class OverviewPage(context: Context) : FrameLayout(context) {
         scroll.isVerticalScrollBarEnabled = false
         scroll.addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        refreshIndicator.apply {
+            text = "下拉刷新"
+            textSize = Type.caption
+            gravity = android.view.Gravity.CENTER
+            setTextColor(Theme.palette.muted)
+            translationY = -dp(56f).toFloat()
+        }
+        addView(refreshIndicator, LayoutParams(LayoutParams.MATCH_PARENT, dp(56f)))
         scanGate.apply {
             text = "需要文件访问权限才能扫描  ·  去设置"
             textSize = 11f
@@ -80,6 +93,74 @@ class OverviewPage(context: Context) : FrameLayout(context) {
             if (scanGate.visibility == View.VISIBLE) applyGatePad()
         }
         refreshStorage()
+    }
+
+    override fun onInterceptTouchEvent(ev: android.view.MotionEvent): Boolean {
+        if (scroll.scrollY != 0) return false
+        when (ev.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> {
+                pullDownY = ev.y
+                pulling = false
+            }
+            android.view.MotionEvent.ACTION_MOVE -> {
+                if (ev.y - pullDownY > touchSlop) {
+                    pulling = true
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
+        when (event.actionMasked) {
+            android.view.MotionEvent.ACTION_MOVE -> {
+                val dy = (event.y - pullDownY).coerceAtLeast(0f)
+                val offset = rubberPull(dy)
+                content.translationY = offset
+                refreshIndicator.translationY = offset - dp(56f).toFloat()
+                refreshIndicator.text = if (offset >= dp(60f).toFloat()) "松开刷新" else "下拉刷新"
+                return true
+            }
+            android.view.MotionEvent.ACTION_UP,
+            android.view.MotionEvent.ACTION_CANCEL -> {
+                if (pulling) {
+                    if (content.translationY >= dp(60f).toFloat()) triggerRefresh()
+                    else resetPull(animate = true)
+                    pulling = false
+                    return true
+                }
+            }
+        }
+        return true
+    }
+
+    private fun rubberPull(drag: Float): Float {
+        val a = dp(80f).toFloat()
+        val b = dp(120f).toFloat()
+        return a * (1f - kotlin.math.exp(-drag / b))
+    }
+
+    private fun triggerRefresh() {
+        content.translationY = dp(60f).toFloat().toFloat()
+        refreshIndicator.translationY = 0f
+        refreshIndicator.text = "刷新中…"
+        refreshStorage()
+        onStartScan?.invoke()
+        postDelayed({ if (isAttachedToWindow) resetPull(animate = true) }, 900L)
+    }
+
+    private fun resetPull(animate: Boolean) {
+        val start = content.translationY
+        if (!animate || Motion.budget != Motion.Budget.NORMAL) {
+            content.translationY = 0f
+            refreshIndicator.translationY = -dp(56f).toFloat().toFloat()
+            return
+        }
+        Motion.tween(MotionDurations.ITEM, Ease::softOut, { t ->
+            content.translationY = start * (1f - t)
+            refreshIndicator.translationY = -dp(56f).toFloat() * t
+        })
     }
 
     fun refreshStorage() {
@@ -312,13 +393,13 @@ class OverviewPage(context: Context) : FrameLayout(context) {
             if (pressed == 0) canvas.scale(0.97f, 0.97f, scanRect.centerX(), scanRect.centerY())
             canvas.drawRoundRect(scanRect, scanRect.height() / 2f, scanRect.height() / 2f, buttonPaint)
             val btnText = if (summary == null) "开始扫描" else "重新扫描"
-            val bt = Draw.text(context, 15f, 0xFFFFFFFF.toInt(), medium = true)
+            val bt = Draw.text(context, 15f, Theme.color.mediaText, medium = true)
             val iconSize = 17f * d
             val textW = bt.measureText(btnText)
             val total = textW + iconSize + 8f * d
             val bx = scanRect.centerX() - total / 2f
             Draw.icon(canvas, Icon.SEARCH, bx + iconSize / 2f, scanRect.centerY(), iconSize,
-                    0xFFFFFFFF.toInt(), 1.8f * d)
+                    Theme.color.mediaText, 1.8f * d)
             canvas.drawText(btnText, bx + iconSize + 8f * d, scanRect.centerY() + 5f * d, bt)
             canvas.restore()
         }
@@ -555,4 +636,6 @@ class OverviewPage(context: Context) : FrameLayout(context) {
             return -1
         }
     }
+
+    private fun dp(v: Float): Int = (v * resources.displayMetrics.density).toInt()
 }

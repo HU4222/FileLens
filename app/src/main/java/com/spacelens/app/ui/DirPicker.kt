@@ -170,7 +170,7 @@ object DirPicker {
             textSize = 13f
             typeface = Draw.SANS_MEDIUM
             gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
+            setTextColor(Theme.color.onBrand)
             setPadding((16 * d).toInt(), (10 * d).toInt(), (16 * d).toInt(), (10 * d).toInt())
             background = GradientDrawable().apply {
                 cornerRadius = 12 * d

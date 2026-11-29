@@ -47,6 +47,8 @@ class SettingsPage(context: Context) : LinearLayout(context) {
     var onClose: (() -> Unit)? = null
     var onTrash: (() -> Unit)? = null
     var onTags: (() -> Unit)? = null
+    var onMemory: (() -> Unit)? = null
+    var onChat: (() -> Unit)? = null
     var onCrashLog: (() -> Unit)? = null
     var onRequestCamera: (() -> Unit)? = null
     private val handler = Handler(Looper.getMainLooper())
@@ -217,6 +219,52 @@ class SettingsPage(context: Context) : LinearLayout(context) {
         val tagsLp = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
         tagsLp.topMargin = dp(8f)
         body.addView(tagsRow, tagsLp)
+
+        val memoryRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(12f), dp(12f), dp(12f), dp(12f))
+            background = rounded(Theme.palette.panelSunken, Theme.palette.line, 12f)
+            setOnClickListener { onMemory?.invoke() }
+        }
+        memoryRow.addView(TextView(context).apply {
+            text = "记忆与工作区"
+            textSize = 14f
+            setTextColor(Theme.palette.text2)
+        }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        memoryRow.addView(TextView(context).apply {
+            text = "进入 ›"
+            textSize = 12f
+            setTextColor(Theme.palette.brand)
+        }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        val memoryLp = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+        memoryLp.topMargin = dp(8f)
+        body.addView(memoryRow, memoryLp)
+
+        val chatRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(12f), dp(12f), dp(12f), dp(12f))
+            background = rounded(Theme.palette.panelSunken, Theme.palette.line, 12f)
+            setOnClickListener { onChat?.invoke() }
+        }
+        chatRow.addView(TextView(context).apply {
+            text = "AI 对话"
+            textSize = 14f
+            setTextColor(Theme.palette.text2)
+        }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        chatRow.addView(TextView(context).apply {
+            text = "进入 ›"
+            textSize = 12f
+            setTextColor(Theme.palette.brand)
+        }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        val chatLp = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+        chatLp.topMargin = dp(8f)
+        body.addView(chatRow, chatLp)
 
         body.addView(TextView(context).apply {
             text = "FileLens ${BuildConfig.VERSION_NAME} · HU4222"

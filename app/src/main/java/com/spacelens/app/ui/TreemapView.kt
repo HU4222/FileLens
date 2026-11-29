@@ -489,27 +489,27 @@ class TreemapView(context: Context) : View(context) {
         if (b.aggregate) {
             if (ratio > 0.02f) {
                 text.color = Theme.alpha(p.text2, textAlpha)
-                text.textSize = 12f * resources.displayMetrics.scaledDensity
+                text.textSize = Draw.sp(context, 12f)
                 text.typeface = Draw.SANS_MEDIUM
                 canvas.drawText(Draw.ellipsize(b.name, text, r.width() - 12f * d),
                         r.left + 6f * d, r.bottom - 8f * d, text)
             }
         } else if (ratio > 0.08f) {
-            text.color = Theme.alpha(0xFFFFFFFF.toInt(), (textAlpha * b.anim.alpha).toInt().coerceIn(0, 255))
-            text.textSize = 12f * resources.displayMetrics.scaledDensity
+            text.color = Theme.alpha(Theme.color.mediaText, (textAlpha * b.anim.alpha).toInt().coerceIn(0, 255))
+            text.textSize = Draw.sp(context, 12f)
             text.typeface = Draw.SANS_MEDIUM
             val name = Draw.ellipsize(b.name, text, r.width() - 12f * d)
             canvas.drawText(name, r.left + 6f * d, r.bottom - 24f * d, text)
             if (r.height() > 38f * d) {
-                textSub.color = Theme.alpha(0xFFFFFFFF.toInt(),
+                textSub.color = Theme.alpha(Theme.color.mediaText,
                         ((if (dim) 90 else 158) * b.anim.alpha).toInt().coerceIn(0, 255))
-                textSub.textSize = 11f * resources.displayMetrics.scaledDensity
+                textSub.textSize = Draw.sp(context, 11f)
                 textSub.typeface = Draw.SANS_MEDIUM
                 canvas.drawText(Fmt.bytes(b.size), r.left + 6f * d, r.bottom - 8f * d, textSub)
             }
         } else if (ratio > 0.02f) {
-            text.color = Theme.alpha(0xFFFFFFFF.toInt(), (textAlpha * b.anim.alpha).toInt().coerceIn(0, 255))
-            text.textSize = 12f * resources.displayMetrics.scaledDensity
+            text.color = Theme.alpha(Theme.color.mediaText, (textAlpha * b.anim.alpha).toInt().coerceIn(0, 255))
+            text.textSize = Draw.sp(context, 12f)
             text.typeface = Draw.SANS_MEDIUM
             canvas.drawText(Draw.ellipsize(b.name, text, r.width() - 12f * d),
                     r.left + 6f * d, r.bottom - 8f * d, text)
@@ -558,7 +558,7 @@ class TreemapView(context: Context) : View(context) {
         val cx = r.right - 13f * d
         val cy = r.top + 13f * d
         canvas.drawCircle(cx, cy, 8f * d, Draw.fill(p.brand))
-        val tick = Draw.stroke(Color.WHITE, 1.8f * d)
+        val tick = Draw.stroke(Theme.color.mediaText, 1.8f * d)
         canvas.drawLine(cx - 4f * d, cy, cx - 1f * d, cy + 3f * d, tick)
         canvas.drawLine(cx - 1f * d, cy + 3f * d, cx + 4f * d, cy - 3f * d, tick)
     }
@@ -578,7 +578,7 @@ class TreemapView(context: Context) : View(context) {
         canvas.restore()
         if (r.width() > 38f * d && r.height() > 30f * d) {
             Draw.icon(canvas, Icon.LOCK, r.right - 14f * d, r.top + 14f * d, 12f * d,
-                    if (p.dark) Color.WHITE else p.text, 1.6f * d)
+                    if (p.dark) Theme.color.mediaText else p.text, 1.6f * d)
         }
     }
 

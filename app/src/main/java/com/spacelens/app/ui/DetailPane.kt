@@ -125,7 +125,7 @@ class DetailPane(context: Context) : View(context) {
                 box.right - 12f * d, box.bottom - 8f * d)
         canvas.drawRoundRect(selDeleteRect, 9f * d, 9f * d, Draw.fill(p.brand))
         canvas.drawText("删除", selDeleteRect.centerX(), selDeleteRect.centerY() + 4f * d,
-                Draw.text(context, 10.5f, android.graphics.Color.WHITE, medium = true, align = Paint.Align.CENTER))
+                Draw.text(context, 10.5f, Theme.color.mediaText, medium = true, align = Paint.Align.CENTER))
         canvas.drawRoundRect(selCancelRect, 9f * d, 9f * d, Draw.fill(p.panelSunken))
         canvas.drawText("取消", selCancelRect.centerX(), selCancelRect.centerY() + 4f * d,
                 Draw.text(context, 10.5f, p.text2, align = Paint.Align.CENTER))
@@ -193,7 +193,7 @@ class DetailPane(context: Context) : View(context) {
         val enabled = decision.selectable
         canvas.drawRoundRect(selectRect, 12f * d, 12f * d,
                 Draw.fill(if (enabled) p.brand else p.panelSunken))
-        val sp = Draw.text(context, 12f, if (enabled) 0xFFFFFFFF.toInt() else p.muted,
+        val sp = Draw.text(context, 12f, if (enabled) Theme.color.mediaText else p.muted,
                 medium = true, align = Paint.Align.CENTER)
         val primaryLabel = if (enabled) "选择" else decision.reason.ifEmpty { "不可选择" }
         canvas.drawText(Draw.ellipsize(primaryLabel, sp, selectRect.width() - 16f * d),
@@ -272,7 +272,7 @@ class DetailPane(context: Context) : View(context) {
         val bottom = h - padding
         scanRect.set(padding, bottom - 44f * d, w - padding, bottom)
         canvas.drawRoundRect(scanRect, 12f * d, 12f * d, Draw.fill(p.brand))
-        val sp = Draw.text(context, 12f, 0xFFFFFFFF.toInt(), medium = true, align = Paint.Align.CENTER)
+        val sp = Draw.text(context, 12f, Theme.color.mediaText, medium = true, align = Paint.Align.CENTER)
         canvas.drawText("重新扫描", scanRect.centerX(), scanRect.centerY() + 4f * d, sp)
         val top2 = scanRect.top - 44f * d
         trashRect.set(padding, top2, w - padding, top2 + 36f * d)
