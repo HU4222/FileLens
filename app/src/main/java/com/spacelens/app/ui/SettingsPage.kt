@@ -46,6 +46,7 @@ class SettingsPage(context: Context) : LinearLayout(context) {
 
     var onClose: (() -> Unit)? = null
     var onTrash: (() -> Unit)? = null
+    var onTags: (() -> Unit)? = null
     var onCrashLog: (() -> Unit)? = null
     var onRequestCamera: (() -> Unit)? = null
     private val handler = Handler(Looper.getMainLooper())
@@ -192,6 +193,31 @@ class SettingsPage(context: Context) : LinearLayout(context) {
             setPadding(dp(8f), 0, 0, 0)
         }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         body.addView(trashRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        val tagsRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(12f), dp(12f), dp(12f), dp(12f))
+            background = rounded(Theme.palette.panelSunken, Theme.palette.line, 12f)
+            setOnClickListener { onTags?.invoke() }
+        }
+        tagsRow.addView(TextView(context).apply {
+            text = "标签分类"
+            textSize = 14f
+            setTextColor(Theme.palette.text2)
+        }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        tagsRow.addView(TextView(context).apply {
+            text = "进入 ›"
+            textSize = 12f
+            setTextColor(Theme.palette.brand)
+            setPadding(dp(8f), 0, 0, 0)
+        }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        val tagsLp = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+        tagsLp.topMargin = dp(8f)
+        body.addView(tagsRow, tagsLp)
+
         body.addView(TextView(context).apply {
             text = "FileLens ${BuildConfig.VERSION_NAME} · HU4222"
             textSize = 11f

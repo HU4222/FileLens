@@ -52,6 +52,7 @@ import com.spacelens.app.ui.CrashLogPage
 import com.spacelens.app.ui.DetailPane
 import com.spacelens.app.ui.Dialogs
 import com.spacelens.app.ui.DirPicker
+import com.spacelens.app.ui.CategoryPage
 import com.spacelens.app.ui.FpsHudView
 import com.spacelens.app.ui.FrameStats
 import com.spacelens.app.ui.Motion
@@ -72,6 +73,8 @@ import com.spacelens.app.ui.TransferPage
 import com.spacelens.app.ui.TrashPage
 import com.spacelens.app.ui.TreePage
 import com.spacelens.app.ui.WindowClass
+import com.spacelens.app.core.ai.TagStore
+import com.spacelens.app.debug.AiBench
 import java.io.File
 
 /**
@@ -115,6 +118,7 @@ class MainActivity : Activity() {
     private var previousTab = 0
 
     private val store = NodeStore()
+    private val tagStore by lazy { TagStore(this) }
     private var scanner: Scanner? = null
     private var scanGeneration = 0
     private var snapshotLoading = false
@@ -129,7 +133,7 @@ class MainActivity : Activity() {
     private val subtitles = arrayOf(
             "存储总览 · 空间树",
             "只搜内存索引 · 不重扫磁盘",
-            "重复文件 · 删除进回收站",
+            "重复文件 · 相似图片 · 删除进回收站",
             "本机文件互传",
             "权限 · 回收站",
     )
@@ -237,6 +241,16 @@ class MainActivity : Activity() {
             }
             "trash" -> showTrashPage()
             "crash" -> showCrashLogPage()
+            "category" -> showCategoryPage()
+        }
+        intent?.getStringExtra("flPhashDir")?.let {
+            AiBench.runPhash(it, logHashes = !intent.getBooleanExtra("flPhashQuiet", false))
+        }
+        intent?.getStringExtra("flSimilarDir")?.let { AiBench.runSimilar(it) }
+        intent?.getStringExtra("flClassifyDir")?.let { AiBench.runClassify(it) }
+        intent?.getStringExtra("flTagSeedDir")?.let { AiBench.seedTags(tagStore, it) }
+        if (intent?.getBooleanExtra("flDumpTags", false) == true) {
+            AiBench.dumpTags(tagStore)
         }
         if (intent?.getBooleanExtra("flDumpCounts", false) == true) {
             root.postDelayed({
@@ -296,6 +310,7 @@ class MainActivity : Activity() {
         cleanPage = CleanPage(this)
         settingsPage = SettingsPage(this)
         settingsPage.onTrash = { showTrashPage() }
+        settingsPage.onTags = { showCategoryPage() }
         settingsPage.onCrashLog = { showCrashLogPage() }
         settingsPage.onClose = { selectTab(if (previousTab in 0..3) previousTab else 0, true) }
         settingsPage.onRequestCamera = {
@@ -484,6 +499,7 @@ class MainActivity : Activity() {
         searchPage.onDeleteRequested = { node -> deleteSingle(node) }
         searchPage.onItemMenu = { node -> showItemMenu(node, false) }
         cleanPage.store = store
+        cleanPage.tagStore = tagStore
         cleanPage.onBatchDeleted = { batch ->
             lastTrashBatch = batch
             showUndoBar()
@@ -650,11 +666,47 @@ class MainActivity : Activity() {
                 showNewFolderDialog(currentDir, treePage.rootIndex)
             })
         } else if (!isDir) {
+            actions.add(Dialogs.Action("打标签…") { showTagPickerForNode(node) })
             actions.add(Dialogs.Action("删除（进回收站）", danger = true) { deleteSingle(node) })
         }
         if (allowSelect) {
             actions.add(Dialogs.Action("多选") { treePage.selectFromMenu(node) })
         }
+        Dialogs.showActions(this, store.nameOf(node), actions)
+    }
+
+    private fun showTagPickerForNode(node: Int) {
+        if (node <= 0 || node >= store.count) return
+        val rel = store.relativePathOf(node)
+        if (rel.isEmpty()) return
+        val size = store.sizeOf(node)
+        val tags = tagStore.tags()
+        val actions = ArrayList<Dialogs.Action>()
+        for (tag in tags) {
+            actions.add(Dialogs.Action(tag.name) {
+                tagStore.tag(rel, size, tag.id)
+                toast("已打上「${tag.name}」")
+                updateMine()
+            })
+        }
+        actions.add(Dialogs.Action("＋ 新建标签") {
+            Dialogs.showInput(this, "新建标签", "标签名称", "", "创建") { raw ->
+                val name = raw.trim()
+                if (name.isEmpty()) {
+                    toast("标签名不能为空")
+                    return@showInput
+                }
+                val color = Theme.palette.category[tags.size % Theme.palette.category.size]
+                val created = tagStore.createTag(name, color)
+                if (created == null) {
+                    toast("已有同名标签")
+                } else {
+                    tagStore.tag(rel, size, created.id)
+                    toast("已打上「${created.name}」")
+                    updateMine()
+                }
+            }
+        })
         Dialogs.showActions(this, store.nameOf(node), actions)
     }
 
@@ -799,6 +851,8 @@ class MainActivity : Activity() {
 
     private var trashDialog: android.app.Dialog? = null
     private var trashPage: TrashPage? = null
+    private var categoryDialog: android.app.Dialog? = null
+    private var categoryPage: CategoryPage? = null
 
     private fun showTrashPage() {
         try {
@@ -823,9 +877,38 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun showCategoryPage() {
+        try {
+            if (categoryDialog?.isShowing == true) {
+                categoryPage?.onShown()
+                return
+            }
+            if (categoryDialog == null) {
+                val dialog = android.app.Dialog(this,
+                        android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+                val page = CategoryPage(this)
+                page.onClose = { dialog.dismiss() }
+                page.onOpenLocation = { node ->
+                    dialog.dismiss()
+                    showTreeAt(node)
+                }
+                dialog.setContentView(page)
+                categoryDialog = dialog
+                categoryPage = page
+            }
+            categoryPage?.store = store
+            categoryPage?.rootPath = rootPath()
+            categoryPage?.tagStore = tagStore
+            categoryPage?.onShown()
+            categoryDialog?.show()
+        } catch (t: Throwable) {
+            android.util.Log.e("FileLensTags", "open category failed", t)
+            toast("标签分类打开失败")
+        }
+    }
+
     private var crashDialog: android.app.Dialog? = null
     private var crashPage: CrashLogPage? = null
-
     private fun showCrashLogPage() {
         try {
             if (crashDialog?.isShowing == true) {
@@ -1994,8 +2077,7 @@ class MainActivity : Activity() {
                     e.size.toString() + " 项 · " + Fmt.bytes(e.sumOf { it.size })
                 },
                 version = BuildConfig.VERSION_NAME,
-        ))
-    }
+        ))    }
 
     private fun updateOverview() {
         overviewPage.refreshStorage()

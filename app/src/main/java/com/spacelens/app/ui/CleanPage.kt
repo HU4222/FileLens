@@ -37,6 +37,7 @@ class CleanPage(context: Context) : LinearLayout(context) {
 
     var store: NodeStore? = null
     var rootPath: String = ""
+    var tagStore: com.spacelens.app.core.ai.TagStore? = null
     /** 批量删除成功后的 batchId，交给 MainActivity 弹 5 秒撤销条。 */
     var onBatchDeleted: ((String) -> Unit)? = null
 
@@ -44,6 +45,7 @@ class CleanPage(context: Context) : LinearLayout(context) {
     private val dupChip = TextView(context)
     private val appChip = TextView(context)
     private val garbageChip = TextView(context)
+    private val similarChip = TextView(context)
 
     private val dupSection = LinearLayout(context)
     private val summary = TextView(context)
@@ -71,6 +73,7 @@ class CleanPage(context: Context) : LinearLayout(context) {
     private val appAdapter = AppAdapter()
 
     private val garbageSection = LinearLayout(context)
+    private val similarSection = SimilarSection(context)
     private val garbageTitle = TextView(context)
     private val garbageStatus = TextView(context)
     private val garbageBody = LinearLayout(context)
@@ -110,12 +113,13 @@ class CleanPage(context: Context) : LinearLayout(context) {
         buildDuplicateSection()
         buildAppSection()
         buildGarbageSection()
+        buildSimilarSection()
         selectSegment(0)
     }
 
     /** 仅 Debug：按段号切段并打印关键计数，测试脚手架。 */
     fun debugSelectSegment(index: Int) {
-        if (index in 0..2) selectSegment(index)
+        if (index in 0..3) selectSegment(index)
     }
 
     fun debugDumpCounts() {
@@ -132,17 +136,19 @@ class CleanPage(context: Context) : LinearLayout(context) {
         android.util.Log.i("FileLensDump",
                 "DClean garbageCount=${garbageCategories.size} " +
                         "garbageBytes=${garbageCategories.sumOf { it.bytes }}")
+        android.util.Log.i("FileLensDump", "DClean similarGroups=${similarSection.groupCount()}")
     }
 
     private fun buildSegments() {
         segmentBar.orientation = HORIZONTAL
         segmentBar.gravity = Gravity.CENTER_VERTICAL
         segmentBar.setPadding(0, 0, 0, dp(8f))
-        for ((i, chip) in arrayOf(dupChip, appChip, garbageChip).withIndex()) {
+        for ((i, chip) in arrayOf(dupChip, appChip, garbageChip, similarChip).withIndex()) {
             chip.text = when (i) {
                 0 -> "重复文件"
                 1 -> "应用占用"
-                else -> "垃圾建议"
+                2 -> "垃圾建议"
+                else -> "相似图片"
             }
             chip.textSize = 12f
             chip.gravity = Gravity.CENTER
@@ -156,7 +162,7 @@ class CleanPage(context: Context) : LinearLayout(context) {
     }
 
     private fun styleSegments() {
-        for ((i, chip) in arrayOf(dupChip, appChip, garbageChip).withIndex()) {
+        for ((i, chip) in arrayOf(dupChip, appChip, garbageChip, similarChip).withIndex()) {
             val active = i == segment
             chip.setTextColor(if (active) Color.WHITE else Theme.palette.text2)
             chip.background = rounded(if (active) Theme.palette.brand else Theme.palette.panelSunken,
@@ -169,7 +175,7 @@ class CleanPage(context: Context) : LinearLayout(context) {
         val old = segment
         segment = index
         styleSegments()
-        val sections = arrayOf(dupSection, appSection, garbageSection)
+        val sections = arrayOf(dupSection, appSection, garbageSection, similarSection)
         for (i in sections.indices) {
             if (i != index) {
                 sections[i].animate().cancel()
@@ -193,6 +199,12 @@ class CleanPage(context: Context) : LinearLayout(context) {
         when (index) {
             1 -> onAppSelected()
             2 -> if (!garbageStarted) startGarbageScan()
+            3 -> {
+                similarSection.store = store
+                similarSection.rootPath = rootPath
+                similarSection.tagStore = tagStore
+                similarSection.startIfNeeded()
+            }
             else -> if (!started && !running) {
                 started = true
                 if ((store?.count ?: 0) > 1) startScan()
@@ -710,6 +722,14 @@ class CleanPage(context: Context) : LinearLayout(context) {
         shizukuCard.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
 
+    private fun buildSimilarSection() {
+        similarSection.store = store
+        similarSection.rootPath = rootPath
+        similarSection.tagStore = tagStore
+        similarSection.onBatchDeleted = { batch -> onBatchDeleted?.invoke(batch) }
+        addView(similarSection, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+    }
+
     fun onShown() {
         refreshShizuku()
         if (segment == 1) {
@@ -718,6 +738,13 @@ class CleanPage(context: Context) : LinearLayout(context) {
         }
         if (segment == 2) {
             if (!garbageStarted) startGarbageScan()
+            return
+        }
+        if (segment == 3) {
+            similarSection.store = store
+            similarSection.rootPath = rootPath
+            similarSection.tagStore = tagStore
+            similarSection.startIfNeeded()
             return
         }
         if (!started && !running) {
@@ -739,6 +766,12 @@ class CleanPage(context: Context) : LinearLayout(context) {
 
     fun refresh() {
         if (segment == 0 && !running) startScan()
+        if (segment == 3) {
+            similarSection.store = store
+            similarSection.rootPath = rootPath
+            similarSection.tagStore = tagStore
+            similarSection.startIfNeeded()
+        }
     }
 
     /** 撤销删除后：清缓存并重算重复分组（只算 store 内文件，不做全盘扫描）。 */
@@ -767,6 +800,7 @@ class CleanPage(context: Context) : LinearLayout(context) {
         garbageBody.removeAllViews()
         garbageDelete.isEnabled = false
         garbageStatus.text = "复用现有分类与删除策略；不可删项会置灰"
+        similarSection.reset()
         if (segment == 2) startGarbageScan()
     }
 
