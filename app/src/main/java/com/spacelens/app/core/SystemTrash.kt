@@ -27,7 +27,7 @@ object SystemTrash {
         if (files.isEmpty()) return false
         val uris = ArrayList<Uri>(files.size)
         for (f in files) {
-            val uri = findUri(activity, f) ?: return false
+            val uri = findUriCompat(activity, f) ?: return false
             uris.add(uri)
         }
         return try {
@@ -91,19 +91,92 @@ object SystemTrash {
     }
 
     fun findUri(activity: Activity, file: File): Uri? {
-        return try {
-            val collection = MediaStore.Files.getContentUri("external")
-            activity.contentResolver.query(
-                    collection,
-                    arrayOf(MediaStore.MediaColumns._ID),
-                    MediaStore.MediaColumns.DATA + "=?",
-                    arrayOf(file.absolutePath),
-                    null
-            )?.use { c ->
-                if (c.moveToFirst()) ContentUris.withAppendedId(collection, c.getLong(0)) else null
+        val path = storageAbsolute(file)
+        val collections = arrayOf(
+                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                MediaStore.Files.getContentUri("external"),
+        )
+        for (collection in collections) {
+            try {
+                activity.contentResolver.query(
+                        collection,
+                        arrayOf(MediaStore.MediaColumns._ID),
+                        MediaStore.MediaColumns.DATA + "=?",
+                        arrayOf(path),
+                        null
+                )?.use { c ->
+                    if (c.moveToFirst()) {
+                        val uri = ContentUris.withAppendedId(collection, c.getLong(0))
+                        Log.i(TAG, "uri data ok name=${file.name} collection=$collection")
+                        return uri
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "uri data failed collection=$collection ${t.javaClass.simpleName}")
+            }
+        }
+        return null
+    }
+
+    /** /sdcard 在应用进程里可能拿到的是符号链接路径，MediaStore 的 DATA 是 /storage/emulated/0。 */
+    private fun storageAbsolute(file: File): String {
+        val p = file.absolutePath.replace('\\', '/')
+        return if (p.startsWith("/sdcard/")) "/storage/emulated/0/" + p.removePrefix("/sdcard/") else p
+    }
+
+    private fun storageRelative(file: File): String {
+        val p = storageAbsolute(file)
+        return p.removePrefix("/storage/emulated/0/").trimStart('/')
+    }
+
+    /**
+     * Android 10+ 的 DATA 列在部分 ROM / 分区上不可用于查询，改用 DISPLAY_NAME + RELATIVE_PATH。
+     * 只读查询，不删除；找不到仍返回 null，由调用方跳过计数。
+     */
+    fun findUriCompat(activity: Activity, file: File): Uri? {
+        findUri(activity, file)?.let { return it }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        try {
+            val uri = MediaStore.getMediaUri(activity, Uri.fromFile(file))
+            if (uri != null) {
+                Log.i(TAG, "uri from-file ok name=${file.name} uri=$uri")
+                return uri
             }
         } catch (_: Throwable) {
-            null
+            Log.w(TAG, "uri from-file failed name=${file.name}")
         }
+        val rel = storageRelative(file)
+        val dir = if (rel.contains('/')) rel.substringBeforeLast('/') + "/" else ""
+        val collections = arrayOf(
+                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                MediaStore.Files.getContentUri("external"),
+        )
+        for (collection in collections) {
+            try {
+                activity.contentResolver.query(
+                        collection,
+                        arrayOf(MediaStore.MediaColumns._ID),
+                        MediaStore.MediaColumns.DISPLAY_NAME + "=?",
+                        arrayOf(file.name),
+                        null
+                )?.use { c ->
+                    val n = c.count
+                    Log.i(TAG, "uri name count=$n name=${file.name} collection=$collection")
+                    if (c.moveToFirst()) {
+                        val uri = ContentUris.withAppendedId(collection, c.getLong(0))
+                        Log.i(TAG, "uri name ok name=${file.name} collection=$collection")
+                        return uri
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "uri name failed collection=$collection ${t.javaClass.simpleName}")
+            }
+        }
+        Log.w(TAG, "uri compat miss name=${file.name} dir=$dir")
+        return null
     }
 }

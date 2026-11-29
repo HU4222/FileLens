@@ -38,6 +38,7 @@ class CleanPage(context: Context) : LinearLayout(context) {
     var store: NodeStore? = null
     var rootPath: String = ""
     var tagStore: com.spacelens.app.core.ai.TagStore? = null
+    var onAlbum: (() -> Unit)? = null
     /** 批量删除成功后的 batchId，交给 MainActivity 弹 5 秒撤销条。 */
     var onBatchDeleted: ((String) -> Unit)? = null
 
@@ -46,6 +47,7 @@ class CleanPage(context: Context) : LinearLayout(context) {
     private val appChip = TextView(context)
     private val garbageChip = TextView(context)
     private val similarChip = TextView(context)
+    private val albumChip = TextView(context)
 
     private val dupSection = LinearLayout(context)
     private val summary = TextView(context)
@@ -150,14 +152,25 @@ class CleanPage(context: Context) : LinearLayout(context) {
                 2 -> "垃圾建议"
                 else -> "相似图片"
             }
-            chip.textSize = 12f
+            chip.textSize = 11.5f
             chip.gravity = Gravity.CENTER
-            chip.setPadding(dp(14f), dp(7f), dp(14f), dp(7f))
+            chip.setPadding(dp(10f), dp(7f), dp(10f), dp(7f))
             chip.setOnClickListener { selectSegment(i) }
             val lp = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
-            lp.rightMargin = dp(8f)
+            lp.rightMargin = dp(6f)
             segmentBar.addView(chip, lp)
         }
+        albumChip.apply {
+            text = "相册整理"
+            textSize = 11.5f
+            gravity = Gravity.CENTER
+            setPadding(dp(10f), dp(7f), dp(10f), dp(7f))
+            setTextColor(Theme.palette.brand)
+            background = rounded(Theme.palette.brandSoft, Theme.palette.brand, Radius.PILL)
+            setOnClickListener { onAlbum?.invoke() }
+        }
+        segmentBar.addView(albumChip, LayoutParams(
+                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         addView(segmentBar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
 

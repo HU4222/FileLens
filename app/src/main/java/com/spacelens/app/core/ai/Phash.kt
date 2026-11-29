@@ -31,8 +31,13 @@ object Phash {
         cos(((2.0 * x + 1.0) * u * Math.PI) / (2.0 * N)).toFloat()
     }
 
+    data class Info(val hash: Long, val width: Int, val height: Int)
+
     /** 单张文件；解码失败返回 null（HEIC 在部分机型/模拟器上没有解码器）。 */
-    fun fromFile(path: String): Long? {
+    fun fromFile(path: String): Long? = fromFileInfo(path)?.hash
+
+    /** 一次解码同时拿 pHash 与原图宽高，供相册打分复用。 */
+    fun fromFileInfo(path: String): Info? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         try {
             BitmapFactory.decodeFile(path, bounds)
@@ -55,7 +60,7 @@ object Phash {
             null
         } ?: return null
         return try {
-            fromBitmap(bitmap)
+            Info(fromBitmap(bitmap), bounds.outWidth, bounds.outHeight)
         } catch (_: Throwable) {
             null
         } finally {

@@ -53,6 +53,8 @@ import com.spacelens.app.ui.DetailPane
 import com.spacelens.app.ui.Dialogs
 import com.spacelens.app.ui.DirPicker
 import com.spacelens.app.ui.CategoryPage
+import com.spacelens.app.ui.AlbumReviewPage
+import com.spacelens.app.ui.SamplePickerPage
 import com.spacelens.app.ui.FpsHudView
 import com.spacelens.app.ui.FrameStats
 import com.spacelens.app.ui.Motion
@@ -74,6 +76,9 @@ import com.spacelens.app.ui.TrashPage
 import com.spacelens.app.ui.TreePage
 import com.spacelens.app.ui.WindowClass
 import com.spacelens.app.core.ai.TagStore
+import com.spacelens.app.core.ai.AlbumImage
+import com.spacelens.app.core.ai.AlbumSession
+import com.spacelens.app.debug.AlbumBench
 import com.spacelens.app.debug.AiBench
 import java.io.File
 
@@ -242,6 +247,7 @@ class MainActivity : Activity() {
             "trash" -> showTrashPage()
             "crash" -> showCrashLogPage()
             "category" -> showCategoryPage()
+            "album" -> showSamplePicker()
         }
         intent?.getStringExtra("flPhashDir")?.let {
             AiBench.runPhash(it, logHashes = !intent.getBooleanExtra("flPhashQuiet", false))
@@ -249,6 +255,13 @@ class MainActivity : Activity() {
         intent?.getStringExtra("flSimilarDir")?.let { AiBench.runSimilar(it) }
         intent?.getStringExtra("flClassifyDir")?.let { AiBench.runClassify(it) }
         intent?.getStringExtra("flTagSeedDir")?.let { AiBench.seedTags(tagStore, it) }
+        intent?.getStringExtra("flAlbumBenchDir")?.let { AlbumBench.run(it) }
+        intent?.getStringExtra("flAlbumSessionDir")?.let { dir ->
+            Thread({
+                val session = AlbumBench.buildSession(dir)
+                runOnUiThread { if (session != null) showAlbumReview(session) }
+            }, "FileLens-AlbumSession").start()
+        }
         if (intent?.getBooleanExtra("flDumpTags", false) == true) {
             AiBench.dumpTags(tagStore)
         }
@@ -500,6 +513,7 @@ class MainActivity : Activity() {
         searchPage.onItemMenu = { node -> showItemMenu(node, false) }
         cleanPage.store = store
         cleanPage.tagStore = tagStore
+        cleanPage.onAlbum = { showSamplePicker() }
         cleanPage.onBatchDeleted = { batch ->
             lastTrashBatch = batch
             showUndoBar()
@@ -853,6 +867,12 @@ class MainActivity : Activity() {
     private var trashPage: TrashPage? = null
     private var categoryDialog: android.app.Dialog? = null
     private var categoryPage: CategoryPage? = null
+    private var sampleDialog: android.app.Dialog? = null
+    private var samplePage: SamplePickerPage? = null
+    private var albumDialog: android.app.Dialog? = null
+    private var albumPage: AlbumReviewPage? = null
+    private var albumPending: ((Boolean) -> Unit)? = null
+    private val REQ_ALBUM_MEDIA = 4422
 
     private fun showTrashPage() {
         try {
@@ -904,6 +924,101 @@ class MainActivity : Activity() {
         } catch (t: Throwable) {
             android.util.Log.e("FileLensTags", "open category failed", t)
             toast("标签分类打开失败")
+        }
+    }
+
+    private fun showSamplePicker() {
+        try {
+            val needManage = android.os.Build.VERSION.SDK_INT >= 30 &&
+                    !Environment.isExternalStorageManager()
+            val needMedia = android.os.Build.VERSION.SDK_INT >= 33 &&
+                    checkSelfPermission(android.Manifest.permission.READ_MEDIA_IMAGES) !=
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (needManage || needMedia) {
+                val builder = android.app.AlertDialog.Builder(this)
+                        .setTitle("需要相册访问权限")
+                        .setMessage(if (needManage) {
+                            "需要「所有文件访问」权限才能识别相册图片；没有权限时不会扫描、也不会删除任何文件。"
+                        } else {
+                            "需要「照片和视频」权限才能读取相册图片；没有权限时不会扫描、也不会删除任何文件。"
+                        })
+                        .setNegativeButton("取消", null)
+                if (needManage) {
+                    builder.setPositiveButton("去授权") { _, _ ->
+                        startActivity(Intent(
+                                Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION,
+                                android.net.Uri.parse("package:$packageName")))
+                    }
+                } else {
+                    builder.setPositiveButton("去授权") { _, _ ->
+                        requestPermissions(arrayOf(android.Manifest.permission.READ_MEDIA_IMAGES),
+                                REQ_ALBUM_MEDIA)
+                    }
+                }
+                builder.show()
+                return
+            }
+            val dialog = android.app.Dialog(this,
+                    android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+            val page = SamplePickerPage(this)
+            page.onClose = { dialog.dismiss() }
+            page.onSessionReady = { session ->
+                dialog.dismiss()
+                showAlbumReview(session)
+            }
+            page.store = store
+            page.rootPath = rootPath()
+            page.onShown()
+            dialog.setContentView(page)
+            sampleDialog = dialog
+            samplePage = page
+            dialog.show()
+        } catch (t: Throwable) {
+            android.util.Log.e("FileLensAlbum", "open sample picker failed", t)
+            toast("相册整理打开失败")
+        }
+    }
+
+    private fun showAlbumReview(session: AlbumSession) {
+        try {
+            val dialog = android.app.Dialog(this,
+                    android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+            val page = AlbumReviewPage(this, session)
+            page.onClose = { dialog.dismiss() }
+            page.onTrashRequested = { valid, skipped ->
+                albumPage = page
+                albumPending = { ok ->
+                    if (ok) page.markTrashed(valid)
+                    page.showTrashResult(ok,
+                            if (ok) valid.size else 0,
+                            skipped.size,
+                            if (ok) 0 else valid.size)
+                }
+                val started = SystemTrash.request(this, valid.map { File(it.path) })
+                if (!started) {
+                    albumPending = null
+                    page.showTrashResult(false, 0, skipped.size, valid.size)
+                }
+            }
+            dialog.setContentView(page)
+            albumDialog = dialog
+            albumPage = page
+            dialog.show()
+            if (intent?.getBooleanExtra("flAlbumDemoStates", false) == true) {
+                root.postDelayed({
+                    val all = session.groups.flatMap { it.entries }
+                    if (all.size >= 3) {
+                        session.mark(all[0].image, AlbumSession.State.PENDING)
+                        session.mark(all[1].image, AlbumSession.State.KEEP)
+                        session.markTrashed(listOf(all[2].image))
+                        page.refreshUi()
+                        page.openStateList()
+                    }
+                }, 1200L)
+            }
+        } catch (t: Throwable) {
+            android.util.Log.e("FileLensAlbum", "open review failed", t)
+            toast("审核页打开失败")
         }
     }
 
@@ -1229,6 +1344,9 @@ class MainActivity : Activity() {
         }
         if (requestCode == SystemTrash.REQUEST) {
             android.util.Log.i("SpaceLens", "trash system result=" + resultCode)
+            val cb = albumPending
+            albumPending = null
+            cb?.invoke(resultCode == RESULT_OK)
             startScan()
             return
         }
