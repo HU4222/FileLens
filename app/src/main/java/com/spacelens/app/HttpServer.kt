@@ -41,7 +41,9 @@ class HttpServer(
     /** 接收目录：固定为 Download/FileLens，电脑端只能往这里写（BUG-08）。 */
     private val recvDir: File get() = recvProvider().apply { mkdirs() }
 
-    private val pool = Executors.newCachedThreadPool()
+    private val pool = Executors.newCachedThreadPool { r ->
+        Thread(r, "FL-Http").apply { isDaemon = true }
+    }
     private var serverSocket: ServerSocket? = null
     private var running = false
 

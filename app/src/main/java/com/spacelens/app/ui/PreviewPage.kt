@@ -48,7 +48,7 @@ class PreviewPage(
 
     init {
         orientation = VERTICAL
-        setBackgroundColor(Theme.color.mediaBg)
+        setBackgroundColor(Theme.palette.bg)
         val top = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16f), dp(10f), dp(8f), dp(8f))
@@ -57,7 +57,7 @@ class PreviewPage(
             textSize = 14f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.MIDDLE
-            setTextColor(Theme.color.mediaText)
+            setTextColor(Theme.palette.text)
         }
         top.addView(name, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         top.addView(button("关闭") { onClose?.invoke() })
@@ -113,6 +113,9 @@ class PreviewPage(
             ext in setOf("mp4", "mkv", "avi") -> showVideo(f)
             ext in setOf("txt", "md", "json", "log", "xml") -> showText(f)
             ext == "pdf" -> showPdf(f)
+            ext == "docx" || ext == "xlsx" -> showOffice(f, ext)
+            ext == "doc" || ext == "pptx" -> showOffice(f, ext)
+            ext == "csv" -> showText(f)
             else -> showUnsupported(f)
         }
     }
@@ -166,10 +169,13 @@ class PreviewPage(
             text = "$message\n${paths[index]}"
             textSize = 14f
             gravity = Gravity.CENTER
-            setTextColor(Theme.color.mediaText)
+            setTextColor(Theme.palette.text)
         }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         stage.addView(button("用其他应用打开") { openCurrent() })
     }
+
+    private var player: android.media.MediaPlayer? = null
+    private var soundOn = true
 
     private fun showVideo(f: File) {
         val vv = VideoView(context)
@@ -177,9 +183,43 @@ class PreviewPage(
         val mc = MediaController(context)
         mc.setAnchorView(vv)
         vv.setMediaController(mc)
-        vv.setOnPreparedListener { it.setVolume(0f, 0f) }
+        vv.setOnPreparedListener { mp ->
+            player = mp
+            // 跟随系统静音/振动：非 normal 时不出声。
+            soundOn = !systemSilent()
+            applyVolume()
+        }
         video = vv
         stage.addView(vv, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        val toggle = TextView(context).apply {
+            text = if (soundOn) "声音开" else "静音"
+            textSize = 12f
+            setTextColor(Theme.palette.text)
+            setPadding(dp(10f), dp(6f), dp(10f), dp(6f))
+            setOnClickListener {
+                soundOn = !soundOn
+                text = if (soundOn) "声音开" else "静音"
+                applyVolume()
+            }
+        }
+        val lp = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
+        lp.gravity = Gravity.TOP or Gravity.END
+        lp.topMargin = dp(12f)
+        lp.rightMargin = dp(12f)
+        stage.addView(toggle, lp)
+    }
+
+    private fun systemSilent(): Boolean = try {
+        val am = context.getSystemService(android.content.Context.AUDIO_SERVICE)
+                as android.media.AudioManager
+        am.ringerMode != android.media.AudioManager.RINGER_MODE_NORMAL
+    } catch (_: Throwable) {
+        false
+    }
+
+    private fun applyVolume() {
+        val v = if (soundOn) 1f else 0f
+        player?.setVolume(v, v)
     }
 
     private fun showText(f: File) {
@@ -194,7 +234,7 @@ class PreviewPage(
         val tv = TextView(context).apply {
             this.text = text
             textSize = 12f
-            setTextColor(Theme.color.mediaText)
+            setTextColor(Theme.palette.text)
             typeface = android.graphics.Typeface.MONOSPACE
             setTextIsSelectable(true)
             setPadding(dp(12f), dp(12f), dp(12f), dp(12f))
@@ -233,11 +273,82 @@ class PreviewPage(
                 val w = 1200
                 val h = (w.toFloat() * page.height / page.width).toInt()
                 val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                bmp.eraseColor(Theme.color.mediaText)
+                bmp.eraseColor(Theme.palette.text)
                 page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                 pdfView?.setImageBitmap(bmp)
             }
         } catch (_: Throwable) {}
+    }
+
+    /** docx / doc / pptx / xlsx：POI 后台解析 + 20s 超时；失败落「用其他应用打开」。 */
+    private fun showOffice(f: File, kind: String) {
+        if (f.length() > OfficePreview.MAX_BYTES) {
+            val mb = f.length() / 1024 / 1024
+            stage.addView(TextView(context).apply {
+                text = "文件过大（${mb}MB），建议用其他应用打开\n${f.name}"
+                textSize = 14f
+                gravity = Gravity.CENTER
+                setTextColor(Theme.palette.text)
+            }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            stage.addView(button("用其他应用打开") { openCurrent() })
+            return
+        }
+        val loading = TextView(context).apply {
+            text = "正在解析 ${f.name}…"
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(Theme.palette.text)
+        }
+        stage.addView(loading, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        val pool = com.spacelens.app.core.ai.ComputePool.newPool("FL-Office")
+        val fut = pool.submit<Any?> {
+            when (kind) {
+                "docx" -> OfficePreview.docx(f)
+                "doc" -> OfficePreview.doc(f)
+                "pptx" -> OfficePreview.pptx(f)
+                else -> OfficePreview.xlsx(f)
+            }
+        }
+        Thread({
+            val res = try {
+                fut.get(20, java.util.concurrent.TimeUnit.SECONDS)
+            } catch (t: Throwable) {
+                android.util.Log.e("FLOffice", "parse fail kind=$kind", t)
+                fut.cancel(true)
+                null
+            }
+            pool.shutdown()
+            stage.post {
+                stage.removeView(loading)
+                when {
+                    res is OfficePreview.Doc -> {
+                        val box = android.widget.LinearLayout(context)
+                        box.orientation = android.widget.LinearLayout.VERTICAL
+                        box.addView(OfficePreview.tip(context),
+                                android.widget.LinearLayout.LayoutParams(
+                                        android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                                        android.widget.LinearLayout.LayoutParams.WRAP_CONTENT))
+                        box.addView(OfficePreview.docxView(context, res),
+                                android.widget.LinearLayout.LayoutParams(
+                                        android.widget.LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+                        stage.addView(box, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+                    }
+                    res is OfficePreview.Sheet -> {
+                        val box = android.widget.LinearLayout(context)
+                        box.orientation = android.widget.LinearLayout.VERTICAL
+                        box.addView(OfficePreview.tip(context),
+                                android.widget.LinearLayout.LayoutParams(
+                                        android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                                        android.widget.LinearLayout.LayoutParams.WRAP_CONTENT))
+                        box.addView(OfficePreview.sheetView(context, res),
+                                android.widget.LinearLayout.LayoutParams(
+                                        android.widget.LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+                        stage.addView(box, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+                    }
+                    else -> showUnsupported(f)
+                }
+            }
+        }, "FL-Office-Wait").start()
     }
 
     private fun showUnsupported(f: File) {
@@ -245,7 +356,7 @@ class PreviewPage(
             text = "该类型暂不支持预览\n${f.name}"
             textSize = 14f
             gravity = Gravity.CENTER
-            setTextColor(Theme.color.mediaText)
+            setTextColor(Theme.palette.text)
         }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         stage.addView(button("用其他应用打开") { openCurrent() })
     }
@@ -259,9 +370,10 @@ class PreviewPage(
             hint = "摘要会存到本地工作区，并可回灌语义索引"
             textSize = 13f
             minLines = 6
-            setTextColor(Theme.color.mediaText)
+            setTextColor(Theme.palette.text)
             setHintTextColor(Color.GRAY)
             setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+            background = Ui.inputBackground(context)
         }
         var cancelable: com.spacelens.app.core.ai.ApiClient.Cancelable? = null
         val dialog = android.app.AlertDialog.Builder(context)
@@ -386,6 +498,7 @@ class PreviewPage(
     private fun release() {
         video?.stopPlayback()
         video = null
+        player = null   // 由 VideoView.stopPlayback 释放，这里只断引用
         try { pdf?.close() } catch (_: Throwable) {}
         pdf = null
     }
