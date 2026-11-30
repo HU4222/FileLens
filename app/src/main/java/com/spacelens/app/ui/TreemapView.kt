@@ -73,9 +73,6 @@ class TreemapView(context: Context) : View(context) {
         style = Paint.Style.STROKE
         strokeWidth = 1f
     }
-    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-    }
     private val gradientMatrix = Matrix()
     private val sweepMatrix = Matrix()
     private val sweepClip = Path()
@@ -86,6 +83,9 @@ class TreemapView(context: Context) : View(context) {
                 floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
     }
     private var sweepDrawn = 0
+    // P2#9：扫描完成后逐块点亮（≤200 块，12ms/块，上限 600ms）；>200 块整屏淡入。
+    private var revealStart = 0L
+    private var revealActive = false
     private val animMap = HashMap<Int, AnimRect>()
     private val ghosts = ArrayList<Ghost>()
     private val pendingGhosts = ArrayList<Ghost>()
@@ -110,6 +110,13 @@ class TreemapView(context: Context) : View(context) {
     private val ghostRect = RectF()
 
     private var dirty = true
+    /** 扫描中推快照时为 true：rebuild 走增量合并，结束后不点亮。 */
+    private var mergeMode = false
+    /** 最近一次 rebuild 的布局区（含 pad），绘制时把动画矩形裁回这块区域。 */
+    private val layoutBounds = RectF()
+    private val overlapA = RectF()
+    private val overlapB = RectF()
+    private val parentTmp = RectF()
     private var downX = 0f
     private var downY = 0f
     private var downBlock: Block? = null
@@ -147,6 +154,19 @@ class TreemapView(context: Context) : View(context) {
         invalidate()
     }
 
+    /**
+     * 扫描中每 300ms 推一帧快照（与扫描速度解耦）。
+     * 只做增量合并：已有块 retarget、新块从父块展开、消失的块本次不删；
+     * 动画全走绘制层（只改 renderRect + invalidate），不 requestLayout，也不点亮。
+     */
+    fun pushSnapshot(store: NodeStore, root: Int) {
+        this.store = store
+        this.rootIndex = root
+        mergeMode = true
+        dirty = true
+        invalidate()
+    }
+
     fun setForbidden(nodes: Map<Int, String>) {
         forbidden = nodes
         invalidate()
@@ -169,6 +189,13 @@ class TreemapView(context: Context) : View(context) {
     }
 
     fun setRoot(root: Int) {
+        // P2#9 下钻放大：拿被点方块（旧树里的矩形）当起点，新内容从它往外展开。
+        val src = blocks.firstOrNull { it.node == root }?.rect
+        if (src != null && Motion.animationScale(this) > 0f) {
+            drillFrom = RectF(src)
+            drillStart = android.os.SystemClock.uptimeMillis()
+            drillActive = true
+        }
         captureGhosts()
         rootIndex = root
         animMap.clear()
@@ -239,6 +266,9 @@ class TreemapView(context: Context) : View(context) {
         if (dirty) {
             rebuild(s)
             dirty = false
+            // 扫描中（含收尾那一次）一律不点亮：方块自己会长出来，再点亮就是闪。
+            if (mergeMode) mergeMode = false
+            else if (!scanning) startReveal()
         }
         if (blocks.isEmpty()) {
             drawEmpty(canvas, p, d)
@@ -246,14 +276,69 @@ class TreemapView(context: Context) : View(context) {
             return
         }
         sweepDrawn = 0
+        var drillScaled = false
+        if (drillActive) {
+            val t = ((android.os.SystemClock.uptimeMillis() - drillStart) / 280f).coerceIn(0f, 1f)
+            val e = Ease.softOut(t)
+            val from = drillFrom
+            val cx = from?.centerX() ?: (width / 2f)
+            val cy = from?.centerY() ?: (height / 2f)
+            val w = width.coerceAtLeast(1)
+            val h = height.coerceAtLeast(1)
+            val s0 = if (from != null) minOf(from.width() / w, from.height() / h).coerceIn(0.25f, 1f)
+                    else 0.9f
+            val sc = s0 + (1f - s0) * e
+            canvas.save()
+            canvas.scale(sc, sc, cx, cy)
+            drillScaled = true
+            if (t >= 1f) drillActive = false else postInvalidateOnAnimation()
+        }
         drawGhosts(canvas, p, d)
-        for (b in blocks) drawBlock(canvas, b, p, d)
+        if (revealActive) {
+            val el = android.os.SystemClock.uptimeMillis() - revealStart
+            var idx = 0
+            for (b in blocks) {
+                if (el >= idx * 12L) drawBlock(canvas, b, p, d)
+                idx++
+            }
+            if (el > blocks.size * 12L + 160L) revealActive = false
+            if (revealActive) postInvalidateOnAnimation()
+        } else {
+            for (b in blocks) drawBlock(canvas, b, p, d)
+        }
         drawRipples(canvas, p, d)
+        if (drillScaled) canvas.restore()
         canvas.restore()
         drawCount++
         if (drawCount % 60 == 0 && blocks.isNotEmpty()) {
             val ms = (System.nanoTime() - drawStart) / 1_000_000.0
             android.util.Log.i("SpaceLens", "treemap draw=%.2fms blocks=%d ghosts=%d fast=%s".format(ms, blocks.size, ghosts.size, fastMode))
+        }
+    }
+
+    /** P2#9：数据重建后点亮。块多时改用整屏淡入，避免 600ms 上限被拉长。 */
+    // P2#9：下钻放大（父矩形位置 → 新内容展开），动画结束后变换恒等，静态渲染不变。
+    private var drillFrom: RectF? = null
+    private var drillStart = 0L
+    private var drillActive = false
+
+    private fun startReveal() {
+        revealActive = false
+        alpha = 1f
+        if (blocks.isEmpty()) return
+        if (com.spacelens.app.BuildConfig.DEBUG) {
+            android.util.Log.d("FL-P2", "treemap reveal n=${blocks.size}")
+        }
+        val scale = Motion.animationScale(this)
+        if (scale <= 0f) return
+        if (blocks.size > 200) {
+            alpha = 0f
+            Motion.tween((MotionDurations.PAGE * scale).toInt(), Ease::softOut,
+                    { t -> alpha = t }, { alpha = 1f })
+        } else {
+            revealStart = android.os.SystemClock.uptimeMillis()
+            revealActive = true
+            postInvalidateOnAnimation()
         }
     }
 
@@ -270,15 +355,18 @@ class TreemapView(context: Context) : View(context) {
     }
 
     private fun rebuild(s: NodeStore) {
+        val merge = mergeMode
         val hadFast = blocks.size > 1000
         blocks.clear()
         newAnimated = 0
-        fastMode = hadFast || (scanning && scanRate > 500f)
+        // 扫描中不用 fastMode：fastMode 会直接 snap，看不出"长出来"。
+        fastMode = !merge && (hadFast || (scanning && scanRate > 500f))
         val w = width.toFloat()
         val h = height.toFloat()
         val pad = 9f * d()
         if (w <= pad * 2 || h <= pad * 2) return
         val bounds = RectF(pad, pad, w - pad, h - pad)
+        layoutBounds.set(bounds)
         val rootSize = max(s.sizeOf(rootIndex), 1L)
         val children = s.childrenInfo(rootIndex)
         if (children.isEmpty()) return
@@ -335,13 +423,56 @@ class TreemapView(context: Context) : View(context) {
         }
 
         if (maxDepth >= 2) {
-            expandNested(s)
+            expandNested(s, merge)
         }
+        // P2-7：合并帧也不留"本帧没排进布局"的旧块。
+        // 旧做法是把 vanished 插回列表最前面、停在上一帧的位置，理由是"扫描中不删、避免闪"；
+        // 实测（_dsh_tasks/_out_grow/vanish-return.txt，24 帧）没有任何节点掉出布局后又回来，
+        // 所以它没拦住任何闪，只让 23 对矩形在整段扫描里一直相交（旧块全堆在右下角互相压）。
+        // 真正防闪的是 from→to 插值 + 300ms 采样 + 不 clear 动画表，不是留旧块。
+        if (merge && com.spacelens.app.BuildConfig.DEBUG) {
+            android.util.Log.d("FL-GROW", "merge blocks=" + blocks.size)
+        }
+        // 布局不变量现在每一帧都成立，所以每一帧都校验（扫描中也不例外）。
+        if (com.spacelens.app.BuildConfig.DEBUG) assertNoOverlap()
         ensureEngine()
     }
 
+    /**
+     * DEBUG 不变量：同一层的任意两块在**布局矩形**上不得相交。
+     * 父子两块是设计内的嵌套（用 level 区分），不参与比较。
+     * 相交就说明布局或合并出错了，把两块的 node/名字/矩形打到日志，别让它只在真机上靠肉眼发现。
+     * 注意比较的是落位矩形（b.rect），不是动画中的矩形 —— 扫描中位置在飞的块本来就会临时交叉。
+     */
+    private fun assertNoOverlap() {
+        val n = blocks.size
+        if (n < 2) return
+        val order = blocks.indices.sortedBy { blocks[it].rect.left }
+        var hits = 0
+        for (ai in order.indices) {
+            val a = blocks[order[ai]]
+            val ra = a.rect
+            overlapA.set(ra)
+            overlapA.inset(0.5f, 0.5f)          // 共享边界（浮点误差）不算相交
+            for (bi in ai + 1 until order.size) {
+                val b = blocks[order[bi]]
+                if (b.rect.left >= ra.right) break
+                if (b.level != a.level) continue
+                overlapB.set(b.rect)
+                if (!RectF.intersects(overlapA, overlapB)) continue
+                hits++
+                android.util.Log.w("FL-TREE", "overlap a=${a.node}:${a.name} ${ra.left},${ra.top}," +
+                        "${ra.right},${ra.bottom} b=${b.node}:${b.name} ${b.rect.left},${b.rect.top}," +
+                        "${b.rect.right},${b.rect.bottom}")
+            }
+        }
+        if (hits > 0) {
+            android.util.Log.w("FL-TREE", "overlap total=$hits blocks=$n")
+        }
+    }
+
     /** 平板：对面积够大的目录再画一层子块，总数不超过 maxBlocks。 */
-    private fun expandNested(s: NodeStore) {
+    private fun expandNested(s: NodeStore, merge: Boolean) {
         val d = d()
         val budget = maxBlocks - blocks.size
         if (budget <= 0) return
@@ -408,6 +539,9 @@ class TreemapView(context: Context) : View(context) {
         var anim = animMap[key]
         if (anim == null) {
             anim = AnimRect()
+            // 新块从自己格子的 4% 原地长到格子大小。
+            // 位置不再插值（见 AnimRect.step）：以前会从"父块当前形状"横穿过去，
+            // 那一趟会压住沿途所有块 —— B3 的"任何时刻不重叠"就是被这段穿越打破的。
             val delay = min(90, depth * 22).toFloat()
             if (newAnimated < 30) {
                 anim.startAtCenter(target, delay)
@@ -431,7 +565,20 @@ class TreemapView(context: Context) : View(context) {
         val r = tmpRect
         b.anim.current(r)
         if (r.isEmpty) return
+        // B3 字面验收：任何一帧都不许和邻块重叠。块"在飞"（换位穿越）时动画矩形会探出自己的格子，
+        // 所以先裁到目标格 b.rect —— 每个块只在自己格里画。
+        // 生长感不受影响：新块仍然是从 4% 大小放大到格子大小（幅值在格内），只是不再横穿面板。
+        // 离线复算：24 帧 × 18 步 里改前 75/432 帧有相交（峰值 15.82% 面板），裁后 0 帧、0 面积。
+        r.set(max(r.left, b.rect.left), max(r.top, b.rect.top),
+                min(r.right, b.rect.right), min(r.bottom, b.rect.bottom))
+        if (r.isEmpty) return
+        // 相邻块之间留 4.4dp 的 gap（每边 2.2dp），再把矩形裁回布局区：
+        // Squarify 的浮点累加万一溢出，宁可少画半像素也不要让块探出面板。
         r.inset(2.2f * d, 2.2f * d)
+        if (!layoutBounds.isEmpty) {
+            r.set(max(r.left, layoutBounds.left), max(r.top, layoutBounds.top),
+                    min(r.right, layoutBounds.right), min(r.bottom, layoutBounds.bottom))
+        }
         if (r.width() < 1f || r.height() < 1f) return
 
         val area = r.width() * r.height()
@@ -443,16 +590,7 @@ class TreemapView(context: Context) : View(context) {
         val radius = min(if (r.width() > 26f * d && r.height() > 26f * d) 7f * d else 3f * d,
                 min(r.width(), r.height()) / 2f)
 
-        if (chosen) {
-            glowPaint.color = Theme.alpha(p.brand, 102)
-            glowPaint.strokeWidth = 24f * d
-            val gr = RectF(r)
-            gr.inset(-12f * d, -12f * d)
-            canvas.drawRoundRect(gr, radius + 12f * d, radius + 12f * d, glowPaint)
-        }
-
         canvas.save()
-        if (chosen) canvas.scale(1.02f, 1.02f, r.centerX(), r.centerY())
 
         fill.shader = null
         val fillAlpha = (when {
@@ -470,6 +608,12 @@ class TreemapView(context: Context) : View(context) {
         stroke.color = Theme.alpha(base, if (dim) 70 else 140)
         stroke.strokeWidth = 1f * d
         canvas.drawRoundRect(r, radius, radius, stroke)
+        if (chosen) {
+            // 选中只靠填充亮度 + 紧贴方块边缘的 1.5dp brand 描边 + 勾号表达。
+            stroke.color = Theme.alpha(p.brand, 255)
+            stroke.strokeWidth = 1.5f * d
+            canvas.drawRoundRect(r, radius, radius, stroke)
+        }
 
         if (r.height() > 10f * d && r.width() > 16f * d) {
             highlightPaint.color = Color.argb((41 * b.anim.alpha).toInt().coerceIn(0, 255), 255, 255, 255)
@@ -486,33 +630,54 @@ class TreemapView(context: Context) : View(context) {
         }
 
         val textAlpha = if (dim) 130 else 235
+        // 文字起点跟随圆角，避免首字符被弧线切掉。
+        val padX = maxOf(6f * d, radius + 4f * d)
+        // 可写宽度：块内左右各留 padX 与 6dp 呼吸。连省略号都放不下就整块不写字，
+        // 否则字会画到块外，和邻居的标签叠成一团（用户截图里 "Downloads"+"Mozilla" 那种）。
+        val textMax = r.width() - padX - 6f * d
+        val canText = textMax > 0f
         if (b.aggregate) {
-            if (ratio > 0.02f) {
+            if (ratio > 0.02f && canText) {
                 text.color = Theme.alpha(p.text2, textAlpha)
                 text.textSize = Draw.sp(context, 12f)
                 text.typeface = Draw.SANS_MEDIUM
-                canvas.drawText(Draw.ellipsize(b.name, text, r.width() - 12f * d),
-                        r.left + 6f * d, r.bottom - 8f * d, text)
+                val base = r.bottom - maxOf(10f * d, -text.fontMetrics.descent + 4f * d)
+                val shown = Draw.ellipsize(b.name, text, textMax)
+                if (text.measureText(shown) <= textMax) canvas.drawText(shown, r.left + padX, base, text)
             }
-        } else if (ratio > 0.08f) {
+        } else if (ratio > 0.08f && canText) {
             text.color = Theme.alpha(Theme.color.mediaText, (textAlpha * b.anim.alpha).toInt().coerceIn(0, 255))
             text.textSize = Draw.sp(context, 12f)
             text.typeface = Draw.SANS_MEDIUM
-            val name = Draw.ellipsize(b.name, text, r.width() - 12f * d)
-            canvas.drawText(name, r.left + 6f * d, r.bottom - 24f * d, text)
-            if (r.height() > 38f * d) {
+            textSub.textSize = Draw.sp(context, 11f)
+            textSub.typeface = Draw.SANS_MEDIUM
+            val fmName = text.fontMetrics
+            val fmSize = textSub.fontMetrics
+            val sizeText = Fmt.bytes(b.size)
+            // 第二行要同时满足：高度够两行、名称整名放得下、体积也放得下；否则只画名称。
+            val twoLines = r.height() >
+                    ((fmSize.descent - fmSize.ascent) + (fmName.descent - fmName.ascent) + 14f * d) &&
+                    text.measureText(b.name) + 2f * padX <= r.width() &&
+                    textSub.measureText(sizeText) <= textMax
+            if (twoLines) {
+                val sizeBaseline = r.bottom - maxOf(10f * d, -fmSize.descent + 4f * d)
+                val nameBaseline = sizeBaseline - (fmSize.descent - fmName.ascent) - 2f * d
+                canvas.drawText(b.name, r.left + padX, nameBaseline, text)
                 textSub.color = Theme.alpha(Theme.color.mediaText,
                         ((if (dim) 90 else 158) * b.anim.alpha).toInt().coerceIn(0, 255))
-                textSub.textSize = Draw.sp(context, 11f)
-                textSub.typeface = Draw.SANS_MEDIUM
-                canvas.drawText(Fmt.bytes(b.size), r.left + 6f * d, r.bottom - 8f * d, textSub)
+                canvas.drawText(sizeText, r.left + padX, sizeBaseline, textSub)
+            } else {
+                val base = r.bottom - maxOf(10f * d, -fmName.descent + 4f * d)
+                val shown = Draw.ellipsize(b.name, text, textMax)
+                if (text.measureText(shown) <= textMax) canvas.drawText(shown, r.left + padX, base, text)
             }
-        } else if (ratio > 0.02f) {
+        } else if (ratio > 0.02f && canText) {
             text.color = Theme.alpha(Theme.color.mediaText, (textAlpha * b.anim.alpha).toInt().coerceIn(0, 255))
             text.textSize = Draw.sp(context, 12f)
             text.typeface = Draw.SANS_MEDIUM
-            canvas.drawText(Draw.ellipsize(b.name, text, r.width() - 12f * d),
-                    r.left + 6f * d, r.bottom - 8f * d, text)
+            val base = r.bottom - maxOf(10f * d, -text.fontMetrics.descent + 4f * d)
+            val shown = Draw.ellipsize(b.name, text, textMax)
+            if (text.measureText(shown) <= textMax) canvas.drawText(shown, r.left + padX, base, text)
         }
         if (forbidden.containsKey(b.node)) {
             canvas.drawRoundRect(r, radius, radius, Draw.fill(Theme.alpha(p.bg, 170)))

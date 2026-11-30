@@ -28,6 +28,7 @@ class ResponsiveShell(context: Context) : ViewGroup(context) {
 
     private val bottomFade = object : View(context) {
         private val paint = Paint()
+        // D-02：真模糊每帧 +100~200ms、+8MB，滚动中不做；用渐隐遮罩近似。
         override fun onDraw(canvas: Canvas) {
             val bg = Theme.palette.bg
             paint.shader = LinearGradient(0f, 0f, 0f, height.toFloat(),
@@ -70,12 +71,28 @@ class ResponsiveShell(context: Context) : ViewGroup(context) {
         if (changed) requestLayout()
     }
 
+    // P0#3 打点：统计整个 shell 的重排请求次数（每手势 ≤2 为达标）。
+    override fun requestLayout() {
+        if (com.spacelens.app.BuildConfig.DEBUG) {
+            rlCount++
+            android.util.Log.d("FL-P0", "rl=$rlCount")
+        }
+        super.requestLayout()
+    }
+
     fun setTab(tab: Int) {
         if (this.tab == tab) return
         this.tab = tab
         val showDetail = Breakpoints.showDetail(widthDp(), tab)
-        detailPane.visibility = if (showDetail) View.VISIBLE else View.GONE
-        requestLayout()
+        val want = if (showDetail) View.VISIBLE else View.GONE
+        // 可见性没变就不要重排：手机（COMPACT）上 showDetail 恒 false，detailPane 一直是 GONE，
+        // 原来这里让每次换页落位都白跑一趟整壳 measure+layout。
+        // 真正要变的时候才写 visibility —— 并且即使 setVisibility 自己会触发布局，这里也显式再要一次，
+        // 不依赖框架实现细节。
+        if (detailPane.visibility != want) {
+            detailPane.visibility = want
+            requestLayout()
+        }
     }
 
     private fun widthDp(): Int = resources.configuration.screenWidthDp
@@ -121,8 +138,8 @@ class ResponsiveShell(context: Context) : ViewGroup(context) {
             )
             tabH = tabBar.measuredHeight
         }
-        // 内容止于胶囊顶部，避免最后一行被悬浮胶囊压住。
-        val pagerH = max(0, availableH - topH - tabH)
+        // 内容铺满；由 bottomFade 在胶囊上方渐隐，不再裁剪 pager。
+        val pagerH = max(0, availableH - topH)
         pager.measure(
                 MeasureSpec.makeMeasureSpec(mainW, MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(pagerH, MeasureSpec.EXACTLY),
@@ -130,7 +147,7 @@ class ResponsiveShell(context: Context) : ViewGroup(context) {
         if (bottomFade.visibility == View.VISIBLE) {
             bottomFade.measure(
                     MeasureSpec.makeMeasureSpec(mainW, MeasureSpec.EXACTLY),
-                    MeasureSpec.makeMeasureSpec(dp(82f), MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(dp(124f), MeasureSpec.EXACTLY),
             )
         }
 
@@ -156,6 +173,10 @@ class ResponsiveShell(context: Context) : ViewGroup(context) {
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         val top = paddingTop
+        if (com.spacelens.app.BuildConfig.DEBUG) {
+            android.util.Log.d("FL-P0", "layout topH=$layoutTopH pagerBottom=${top + layoutTopH + layoutPagerH}" +
+                    " availBottom=${top + layoutAvailableH}")
+        }
         if (navRail.visibility == View.VISIBLE) {
             navRail.layout(paddingLeft, top, paddingLeft + layoutNavW, top + layoutAvailableH)
         }
@@ -167,12 +188,16 @@ class ResponsiveShell(context: Context) : ViewGroup(context) {
         pager.layout(layoutMainLeft, top + layoutTopH,
                 layoutMainLeft + layoutMainW, top + layoutTopH + layoutPagerH)
         if (bottomFade.visibility == View.VISIBLE) {
-            bottomFade.layout(layoutMainLeft, top + layoutAvailableH - dp(82f),
+            bottomFade.layout(layoutMainLeft, top + layoutAvailableH - dp(124f),
                     layoutMainLeft + layoutMainW, top + layoutAvailableH)
         }
         if (tabBar.visibility == View.VISIBLE) {
             tabBar.layout(layoutMainLeft, top + layoutAvailableH - layoutTabH,
                     layoutMainLeft + layoutMainW, top + layoutAvailableH)
         }
+    }
+
+    companion object {
+        var rlCount = 0
     }
 }

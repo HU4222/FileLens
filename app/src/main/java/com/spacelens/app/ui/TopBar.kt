@@ -20,11 +20,6 @@ class TopBar(context: Context) : View(context) {
             field = value
             invalidate()
         }
-    var subtitle: String = "空间透镜 · 实时存储透视"
-        set(value) {
-            field = value
-            invalidate()
-        }
     var onLongPress: (() -> Unit)? = null
     var showBrand: Boolean = true
         set(value) {
@@ -32,16 +27,12 @@ class TopBar(context: Context) : View(context) {
             invalidate()
         }
 
-    var collapse: Float = 0f
-        set(value) {
-            val next = value.coerceIn(0f, 1f)
-            if (field == next) return
-            field = next
-            requestLayout()
-            invalidate()
-        }
+    // 顶栏固定展开（1.6.0 行为）：不再有 collapse 状态，高度与标题位置恒定。
 
     private val handler = Handler(Looper.getMainLooper())
+    // P0#3：三处每帧绘制的 Paint 复用（尺寸/颜色每帧改字段，不重建对象）。
+    private val titlePaint = Draw.text(context, TITLE_SP, Theme.palette.text, medium = true)
+    private val chipTextPaint = Draw.text(context, 10.5f, Theme.palette.brand, medium = true)
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
     private var downX = 0f
     private var downY = 0f
@@ -56,24 +47,22 @@ class TopBar(context: Context) : View(context) {
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
-        val titlePx = Draw.sp(context, TITLE_SP)
-        val subPx = Draw.sp(context, SUB_SP)
-        val need = titlePx + subPx + Draw.dp(context, 24f)
-        val expanded = maxOf(Draw.dp(context, 64f), need)
-        val collapsed = Draw.dp(context, 40f)
-        val h = (expanded + (collapsed - expanded) * collapse).toInt()
-        setMeasuredDimension(w, h)
+        // 固定 56dp：只有单行标题，不再按"标题 + 副标题"撑高。
+        setMeasuredDimension(w, Draw.dp(context, 56f).toInt())
     }
 
     override fun onDraw(canvas: Canvas) {
         val p = Theme.palette
         val density = resources.displayMetrics.density
         val left = Breakpoints.metrics(context).marginDp * density
+        val visualH = height.toFloat()
+        val barCenter = height / 2f
         val mark = 34f * density
-        val markTop = (height - mark) / 2f
+        val markTop = barCenter - mark / 2f
 
+        // 顶栏固定高度，面板铺满、分隔线贴底。
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), Draw.fill(p.panel))
-        canvas.drawLine(0f, height - 0.5f * density, width.toFloat(), height - 0.5f * density,
+        canvas.drawLine(0f, visualH - 0.5f * density, width.toFloat(), visualH - 0.5f * density,
                 Draw.stroke(p.line, 1f * density))
 
         // 品牌标记：手机显示；平板交给左侧 NavRail，避免重复
@@ -106,29 +95,23 @@ class TopBar(context: Context) : View(context) {
             titleX = left
         }
 
-        val titlePaint = Draw.text(context,
-                TITLE_SP + (17f - TITLE_SP) * collapse, p.text, medium = true)
-        val subPaint = Draw.text(context, SUB_SP, p.muted)
+        // 字号全程固定：连续改 textSize 会让字宽/基线每帧变，观感就是抖。
+        titlePaint.color = p.text
         val titlePx = titlePaint.textSize
-        val subPx = subPaint.textSize
         val textMax = width - left - 62f * density - 12f * density
-        val titleBaseline = (height - titlePx) / 2f + titlePx * 0.82f
+        val titleBaseline = Math.round(barCenter - titlePx / 2f + titlePx * 0.82f).toFloat()
         canvas.drawText(Draw.ellipsize(title, titlePaint, textMax), titleX, titleBaseline, titlePaint)
-        if (collapse < 0.5f) {
-            canvas.drawText(Draw.ellipsize(subtitle, subPaint, textMax), titleX,
-                    titleBaseline + subPx + Draw.dp(context, 2f), subPaint)
-        }
 
         // 本地/回收站徽章
         val chipW = 62f * density
         val chipH = 28f * density
-        val chip = RectF(width - left - chipW, (height - chipH) / 2f,
-                width - left, (height + chipH) / 2f)
+        val chip = RectF(width - left - chipW, barCenter - chipH / 2f,
+                width - left, barCenter + chipH / 2f)
         Draw.card(canvas, chip, chipH / 2f, Theme.alpha(p.brandSoft, if (p.dark) 210 else 255), p.line)
         Draw.icon(canvas, Icon.SHIELD, chip.left + 15f * density, chip.centerY(),
                 14f * density, p.brand, 1.6f * density)
-        val chipText = Draw.text(context, 10.5f, p.brand, medium = true)
-        canvas.drawText("本地", chip.left + 25f * density, chip.centerY() + 3.6f * density, chipText)
+        chipTextPaint.color = p.brand
+        canvas.drawText("本地", chip.left + 25f * density, chip.centerY() + 3.6f * density, chipTextPaint)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -163,6 +146,5 @@ class TopBar(context: Context) : View(context) {
 
     companion object {
         private const val TITLE_SP = 18f
-        private const val SUB_SP = 11.5f
     }
 }
