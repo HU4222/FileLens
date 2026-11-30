@@ -38,8 +38,10 @@ android {
 
     buildTypes {
         release {
-            minifyEnabled true
-            shrinkResources true
+            // R8 在 POI 3.17 上会 GC thrash（12G 堆仍 OOM / daemon 被停），
+            // 发布优先保证可用：关闭压缩与资源裁剪，release 行为与已测过的 debug 一致。
+            minifyEnabled false
+            shrinkResources false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             if (hasKey) {
                 signingConfig signingConfigs.release
