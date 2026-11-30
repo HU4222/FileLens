@@ -14,27 +14,42 @@ import kotlin.math.cos
 import kotlin.math.exp
 
 object Ease {
+    /** 仅限跟手：拖拽进度直连手指、进度条、进度环。跟手不许有缓动。 */
     fun linear(t: Float): Float = t
+
+    @Deprecated("见 docs/MOTION.md，改用 apple/softOut/linear")
     fun outCubic(t: Float): Float {
         val u = 1f - t
         return 1f - u * u * u
     }
 
     /** 出场曲线：先慢后快，避免关闭/消失拖沓。 */
+    @Deprecated("见 docs/MOTION.md，改用 apple/softOut/linear")
     fun inCubic(t: Float): Float {
         val x = t.coerceIn(0f, 1f)
         return x * x * x
     }
 
     /** 位置互换：两端缓，中段快。 */
+    @Deprecated("见 docs/MOTION.md，改用 apple/softOut/linear")
     fun inOutSoft(t: Float): Float {
         val x = t.coerceIn(0f, 1f)
         return if (x < 0.5f) 4f * x * x * x
         else 1f - (-2f * x + 2f).let { it * it * it } / 2f
     }
+    @Deprecated("见 docs/MOTION.md，改用 apple/softOut/linear")
     fun inOutCubic(t: Float): Float =
             if (t < 0.5f) 4f * t * t * t else 1f - (-2f * t + 2f).let { it * it * it } / 2f
+    @Deprecated("见 docs/MOTION.md，改用 apple/softOut/linear")
     fun outExpo(t: Float): Float = if (t >= 1f) 1f else 1f - exp((-10f * t)).toFloat()
+
+    /**
+     * 时间反演：g(x) = 1 - f(1 - x)。
+     * 正向用 f，反向就用 mirror(f)，天然对称；不要手写 softIn / appleIn。
+     */
+    fun mirror(f: (Float) -> Float): (Float) -> Float = { x ->
+        1f - f(1f - x.coerceIn(0f, 1f))
+    }
 
     /**
      * FileLens 曲线：cubic-bezier(0.22, 0.9, 0.3, 1)。
@@ -53,6 +68,39 @@ object Ease {
         return bezier((lo + hi) / 2f, 0.9f, 1f)
     }
 
+    /**
+     * 苹果系统导航转场近似：cubic-bezier(0.1878, 0.0023, 0.5399, 0.9629)。
+     * 逆向实测值，用于切页；不是弹性曲线，无过冲。
+     */
+    fun apple(t: Float): Float {
+        val x = t.coerceIn(0f, 1f)
+        if (x <= 0f) return 0f
+        if (x >= 1f) return 1f
+        var lo = 0f
+        var hi = 1f
+        repeat(12) {
+            val mid = (lo + hi) / 2f
+            if (bezier(mid, 0.1878f, 0.5399f) < x) lo = mid else hi = mid
+        }
+        return bezier((lo + hi) / 2f, 0.0023f, 0.9629f)
+    }
+
+    /**
+     * 容器转场：两端慢、中段快（cubic-bezier(0.42,0,0.58,1)，iOS UIView 默认 ease-in-out）。
+     */
+    fun inOut(t: Float): Float {
+        val x = t.coerceIn(0f, 1f)
+        if (x <= 0f) return 0f
+        if (x >= 1f) return 1f
+        var lo = 0f
+        var hi = 1f
+        repeat(12) {
+            val mid = (lo + hi) / 2f
+            if (bezier(mid, 0.42f, 0.58f) < x) lo = mid else hi = mid
+        }
+        return bezier((lo + hi) / 2f, 0f, 1f)
+    }
+
     private fun bezier(t: Float, p1: Float, p2: Float): Float {
         val u = 1f - t
         return 3f * u * u * t * p1 + 3f * u * t * t * p2 + t * t * t
@@ -61,12 +109,17 @@ object Ease {
 
 /** 动效时长（ms）：只允许在这里出现，页面/控件不散落时长。 */
 object MotionDurations {
-    const val PAGE = 280
-    const val ITEM = 200
-    const val SHEET = 220
-    const val FADE = 160
-    const val PRESS = 130
-    const val INDICATOR = 180
+    /** 对齐 UINavigationController 的 0.35s。 */
+    const val PAGE = 350
+    /** 页面入场（内容层，比整页略快）。 */
+    const val ENTER = 300
+    const val ITEM = 240
+    const val SHEET = 260
+    const val FADE = 180
+    const val PRESS = 150
+    const val INDICATOR = 220
+    /** 下拉刷新回位。 */
+    const val REFRESH = 260
 }
 
 /**
@@ -89,6 +142,10 @@ object FrameStats {
         if (count < CAP) count++
         if (dtMs > 24f) slowRun++ else slowRun = 0
         if (slowRun >= 5) degraded = true
+        // P2#6：>32ms 的极端帧带场景名落日志，便于定位 2781ms 这类尖峰。
+        if (dtMs > 32f && com.spacelens.app.BuildConfig.DEBUG) {
+            android.util.Log.d("FL-FRAME", "slow dt=" + dtMs.toInt() + " scene=" + Motion.scene)
+        }
     }
 
     fun avgMs(): Float {
@@ -129,6 +186,9 @@ object Motion {
     enum class Budget { NORMAL, REDUCED, OFF }
 
     @Volatile var budget: Budget = Budget.NORMAL
+
+    /** 当前页面名，只用于慢帧日志定位（P2#6）。 */
+    @Volatile var scene: String = ""
 
     /** 供未来的多段编排使用；本阶段只定接口。 */
     data class Step(
@@ -232,7 +292,8 @@ object Motion {
         private val listener = ViewTreeObserver.OnScrollChangedListener {
             val start = range.first
             val span = (range.last - start).coerceAtLeast(1)
-            val p = ((host.scrollY - start).toFloat() / span).coerceIn(0f, 1f)
+            val offset = scrollOffset(host)
+            val p = ((offset - start).toFloat() / span).coerceIn(0f, 1f)
             consumers.toList().forEach { it(p) }
         }
 
@@ -243,6 +304,15 @@ object Motion {
     }
 
     private val scrollLinks = WeakHashMap<View, ScrollLink>()
+
+    private fun scrollOffset(host: View): Int {
+        if (host is android.widget.AbsListView) {
+            val first = host.firstVisiblePosition
+            val child = host.getChildAt(0) ?: return 0
+            return first * child.height - child.top
+        }
+        return host.scrollY
+    }
 
     private val sharedRects = HashMap<String, RectF>()
 
@@ -305,6 +375,10 @@ object Motion {
     fun enter(view: View) {
         cancelView(view)
         val scale = animationScale(view)
+        if (com.spacelens.app.BuildConfig.DEBUG) {
+            android.util.Log.d("FL-ENTER",
+                    "start v=${view.javaClass.simpleName} scale=$scale budget=$budget")
+        }
         if (scale <= 0f) {
             view.alpha = 1f
             view.translationY = 0f
@@ -313,13 +387,16 @@ object Motion {
         view.alpha = 0f
         val shift = if (budget == Budget.REDUCED) 0f else dp(view, ENTER_SHIFT_DP).toFloat()
         view.translationY = shift
-        val a = tween((MotionDurations.PAGE * scale).toInt(), Ease::softOut, { t ->
+        val a = tween((MotionDurations.ENTER * scale).toInt(), Ease::apple, { t ->
             view.alpha = t
             view.translationY = (1f - t) * shift
         }, {
             view.alpha = 1f
             view.translationY = 0f
             viewAnimations.remove(view)
+            if (com.spacelens.app.BuildConfig.DEBUG) {
+                android.util.Log.d("FL-ENTER", "end v=${view.javaClass.simpleName}")
+            }
         })
         viewAnimations[view] = a
     }
@@ -335,7 +412,8 @@ object Motion {
         val start = view.alpha
         val shift = view.translationY
         val delta = if (budget == Budget.REDUCED) 0f else dp(view, ENTER_SHIFT_DP).toFloat()
-        val a = tween((MotionDurations.FADE * scale).toInt(), Ease::inCubic, { t ->
+        // 出场 = 入场的反向，用 softOut 的时间反演（不是自己挑一条"看起来像"的曲线）
+        val a = tween((MotionDurations.FADE * scale).toInt(), Ease.mirror(Ease::softOut), { t ->
             view.alpha = start * (1f - t)
             view.translationY = shift + delta * t
         }, {
@@ -408,8 +486,12 @@ object Motion {
     const val PAGE_STIFFNESS = 380f
     const val INDICATOR_STIFFNESS = 500f
     const val PRESS_STIFFNESS = 600f
-    const val SETTLE_K = 168f
-    const val SETTLE_C = 25.5f
+    // 树图方块的落位弹簧（只有 AnimRect 用）：k=1600, c=80 → ζ=1.0 临界阻尼、零过冲，
+    // 150px 位移在 60/30/120Hz 下分别 317/333/308ms 收敛（到 0.28px），对齐 PAGE 的 350ms 语感。
+    // 前一版是 168/25.5（ζ≈0.98），收敛要 750ms —— 扫描结束后方块会再漂 0.75 秒，与"最后一次 300ms 收敛"不符。
+    // 注意：这么大的 k/c 只在 AnimRect 内部按 1/120 定步长积分时稳定（显式欧拉要求 c·h < 2）。
+    const val SETTLE_K = 1600f
+    const val SETTLE_C = 80f
 
     // 物理阻尼系数 c = 2ζ√k；不再用 20 倍隐式换算。
     @JvmField val PAGE_DAMPING = 2f * 0.90f * kotlin.math.sqrt(380f)
@@ -468,6 +550,32 @@ object Motion {
         }
     }
 
+    /**
+     * P2#6：Debug 常驻慢帧看门狗。与动画帧钟无关（空闲滚动也测），
+     * 记录真实帧间隔、不做 64ms 截断，>32ms 带场景名落日志。
+     */
+    @Volatile private var slowWatchStarted = false
+
+    fun startSlowFrameWatch() {
+        if (slowWatchStarted || !com.spacelens.app.BuildConfig.DEBUG) return
+        slowWatchStarted = true
+        val cb = object : Choreographer.FrameCallback {
+            private var last = 0L
+            override fun doFrame(frameTimeNanos: Long) {
+                if (last != 0L) {
+                    val dt = (frameTimeNanos - last) / 1_000_000f
+                    if (dt > 32f) {
+                        android.util.Log.d("FL-FRAME",
+                                "slow dt=" + dt.toInt() + "ms scene=" + scene)
+                    }
+                }
+                last = frameTimeNanos
+                choreographer.postFrameCallback(this)
+            }
+        }
+        choreographer.postFrameCallback(cb)
+    }
+
     fun add(listener: FrameListener, onCancel: (() -> Unit)? = null): Animation {
         if (!listeners.contains(listener)) listeners.add(listener)
         if (!scheduled) {
@@ -479,8 +587,7 @@ object Motion {
     }
 
     fun remove(listener: FrameListener) {
-        listeners.remove(listener)
-    }
+        listeners.remove(listener)    }
 
     fun clear() {
         listeners.clear()
@@ -514,6 +621,68 @@ object Motion {
             }
         }
         return add(l)
+    }
+
+    /**
+     * 可打断的进度动画器：`progress` 是唯一真值（0..1），正向/反向都只是往 0 或 1 走。
+     *
+     * - 打断安全：从当前 progress 出发，时长按剩余距离折算（展开到 40% 再返回 = 0.4×时长）
+     * - 反向曲线：`Ease.mirror(正向)`，不手写 softIn
+     * - 不重置端点、不重播
+     *
+     * @param onFrame 读 progress 重绘（不回传参数，调用方自己取 [progress]）
+     * @param durationMs 走完全程（0→1）的时长，由角色决定（PAGE/ENTER/SHEET…）
+     * @param ease 正向曲线；反向自动 mirror
+     */
+    class ProgressAnim(
+            private val onFrame: () -> Unit,
+            private val durationMs: () -> Int,
+            private val ease: (Float) -> Float = Ease::apple,
+    ) {
+        @Volatile
+        var progress = 0f
+            private set
+
+        @Volatile
+        var target = 0f
+            private set
+
+        private var handle: Animation? = null
+
+        /** 从当前 progress 出发去 [t]；时长按剩余距离折算，方向决定曲线。 */
+        fun animateTo(t: Float) {
+            val from = progress
+            if (kotlin.math.abs(t - from) < 0.0005f) {
+                snapTo(t)
+                return
+            }
+            handle?.cancel()
+            val remain = kotlin.math.abs(t - from)
+            val dur = (durationMs() * remain).toInt().coerceAtLeast(60)
+            val curve = if (t > from) ease else Ease.mirror(ease)
+            handle = tween(dur, curve, { k ->
+                progress = from + (t - from) * k
+                onFrame()
+            }, {
+                handle = null
+                target = t
+                onFrame()
+            })
+        }
+
+        /** 直接落位（budget OFF / 打断后收尾 / 首帧对齐）。 */
+        fun snapTo(t: Float) {
+            handle?.cancel()
+            handle = null
+            progress = t
+            target = t
+            onFrame()
+        }
+
+        fun stop() {
+            handle?.cancel()
+            handle = null
+        }
     }
 
     /** 弹簧：页签指示器用 stiffness 500 / damping 0.82。 */

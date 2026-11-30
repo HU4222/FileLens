@@ -66,18 +66,31 @@ object Draw {
         canvas.drawText(text, x, baseline, paint)
     }
 
+    /** 环境阴影外扩 6dp / 接触阴影外扩 2dp（dp 值，供两套实现共用）。 */
+    const val SHADOW_AMBIENT_DP = 6f
+    const val SHADOW_CONTACT_DP = 2f
+    const val SHADOW_AMBIENT_ALPHA = 5
+    const val SHADOW_CONTACT_ALPHA = 9
+
+    /**
+     * 全应用唯一的卡片阴影：环境层（大、淡）+ 接触层（小、稍深），两层都是纯 drawRoundRect。
+     * 不用 setShadowLayer（只软件渲染会掉帧），也不用 elevation（Material 单层硬阴影）。
+     * 复用 [shadowTmp]：TabBar 每帧都调这里，原来每帧 new 一个 RectF。
+     */
     fun softShadow(canvas: Canvas, rect: RectF, radius: Float, d: Float) {
-        val p = Theme.palette
-        val base = if (p.dark) Theme.color.shadow else Theme.palette.text
-        val layers = if (p.dark) 4 else 3
-        for (i in layers downTo 1) {
-            val grow = i * 1.4f * d
-            val r = RectF(rect.left - grow, rect.top - grow + 1.5f * d,
-                    rect.right + grow, rect.bottom + grow + 2.2f * d)
-            canvas.drawRoundRect(r, radius + grow, radius + grow,
-                    fill(Theme.alpha(base, if (p.dark) 16 else 5)))
-        }
+        val paint = fill(Theme.alpha(Theme.color.shadow, SHADOW_AMBIENT_ALPHA))
+        var grow = SHADOW_AMBIENT_DP * d
+        val r = shadowTmp
+        r.set(rect.left - grow, rect.top - grow, rect.right + grow, rect.bottom + grow)
+        canvas.drawRoundRect(r, radius + grow, radius + grow, paint)
+        paint.color = Theme.alpha(Theme.color.shadow, SHADOW_CONTACT_ALPHA)
+        grow = SHADOW_CONTACT_DP * d
+        r.set(rect.left - grow, rect.top - grow, rect.right + grow, rect.bottom + grow)
+        canvas.drawRoundRect(r, radius + grow, radius + grow, paint)
     }
+
+    /** softShadow 的临时矩形（仅绘制线程使用，不跨线程）。 */
+    private val shadowTmp = RectF()
 
     fun card(canvas: Canvas, rect: RectF, radius: Float, fillColor: Int, lineColor: Int,
              lineWidth: Float = 1f, shadow: Boolean = false) {
@@ -105,6 +118,8 @@ object Draw {
         canvas.translate(cx - size / 2f, cy - size / 2f)
         val s = size / 24f
         canvas.scale(s, s)
+        // 注意：不能复用 Path/Paint —— 硬件加速下 Path 会被 DisplayList 持有，
+        // 复用/重置会让 RenderThread SIGABRT（实测 11235 崩溃）。这里保持每次新建。
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             this.color = color
             style = Paint.Style.STROKE
@@ -271,11 +286,16 @@ object Draw {
                 canvas.drawLine(16f, 2.8f, 16f, 6.5f, p)
             }
             Icon.REFRESH -> {
+                // 顺时针旋转：从 12 点（-90°）起、顺时针扫 300°，收在 210°（左上 10 点），
+                // 缺口留在 10 点~12 点之间。箭头画在**弧的末端**，沿顺时针切线 (0.5,-0.866) 指右上；
+                // 旧版把三角形钉在弧起点一侧 (19,3.5)、尖端朝圆外，读起来是反时针 —— 这就是"方向不对"。
+                // 进度环同样从 -90° 顺时针推进（TreePage.drawScanControl），两者方向一致。
                 val r = RectF(4f, 4f, 20f, 20f)
-                canvas.drawArc(r, -40f, 280f, false, p)
-                path.moveTo(19f, 3.5f)
-                path.lineTo(19.6f, 8.6f)
-                path.lineTo(14.6f, 7.6f)
+                canvas.drawArc(r, -90f, 300f, false, p)
+                path.moveTo(7.3f, 4.2f)       // 尖端：弧末端 (5.07,8.0) + 顺时针切线 * 4.4
+                path.lineTo(6.6f, 9.4f)       // 箭头底：切线两侧各 2.0
+                path.lineTo(3.1f, 7.4f)
+                path.close()
                 canvas.drawPath(path, p)
             }
             Icon.CLOSE -> {
