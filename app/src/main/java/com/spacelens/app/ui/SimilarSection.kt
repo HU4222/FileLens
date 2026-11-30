@@ -45,6 +45,8 @@ class SimilarSection(context: Context) : LinearLayout(context) {
     private val scroll = ScrollView(context)
 
     private var groups: List<SimilarImages.Group> = emptyList()
+    /** 最近一次渲染的分组行：切回本段时用它重播渐入。 */
+    private val lastRows = ArrayList<View>()
     private var engine: SimilarImages? = null
     private var running = false
     private var started = false
@@ -68,15 +70,20 @@ class SimilarSection(context: Context) : LinearLayout(context) {
         start.apply {
             text = "重新扫描"
             textSize = 12f
+            gravity = Gravity.CENTER
             setTextColor(Theme.palette.brand)
-            background = rounded(Theme.palette.brandSoft, Theme.palette.brand, 999f)
+            minWidth = dp(76f)
+            setPadding(dp(12f), 0, dp(12f), 0)
+            background = rounded(Theme.palette.brandSoft, Theme.palette.brand, dp(16f).toFloat())
             setOnClickListener { start(force = true) }
         }
         head.addView(start, LayoutParams(LayoutParams.WRAP_CONTENT, dp(32f)))
         cancel.apply {
             text = "取消"
             textSize = 12f
+            gravity = Gravity.CENTER
             setTextColor(Theme.palette.danger)
+            setPadding(dp(12f), 0, dp(12f), 0)
             background = rounded(Theme.palette.panelSunken, Theme.palette.line, 999f)
             visibility = View.GONE
             setOnClickListener { cancelScan() }
@@ -183,6 +190,11 @@ class SimilarSection(context: Context) : LinearLayout(context) {
 
     fun groupCount(): Int = groups.size
 
+    /** 切到本段时重播渐入：扫描完成时本段可能不可见，stagger 已白跑。 */
+    fun replayEnter() {
+        Motion.stagger(ArrayList(lastRows))
+    }
+
     private fun render() {
         body.removeAllViews()
         if (groups.isEmpty()) {
@@ -194,9 +206,16 @@ class SimilarSection(context: Context) : LinearLayout(context) {
         val reclaim = groups.sumOf { it.reclaim }
         summary.text = "相似图片 · ${groups.size} 组 · 可释放 ${Fmt.bytes(reclaim)}"
         status.text = "距离阈值 ${SimilarImages.MAX_DISTANCE} · 点「查看」进入选择页"
+        val rows = ArrayList<View>(groups.size)
         for (group in groups) {
-            body.addView(groupRow(group), groupLp())
+            val row = groupRow(group)
+            body.addView(row, groupLp())
+            rows.add(row)
         }
+        // 每次刷新重播：前 8 个分组行逐项淡入/上移（不改滚动位置）
+        lastRows.clear()
+        lastRows.addAll(rows)
+        Motion.stagger(rows.take(8))
     }
 
     private fun renderEmpty(text: String) {
@@ -251,7 +270,7 @@ class SimilarSection(context: Context) : LinearLayout(context) {
     }
 
     private fun showGroup(group: SimilarImages.Group) {
-        val dialog = Dialog(context, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val dialog = Dialog(context, com.spacelens.app.R.style.Theme_SpaceLens_Dialog)
         val page = SimilarGroupPage(context, group, rootPath)
         page.store = store
         page.tagStore = tagStore

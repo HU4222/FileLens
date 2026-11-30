@@ -108,11 +108,11 @@ class SamplePickerPage(context: Context) : LinearLayout(context) {
             textSize = 13f
             setTextColor(Theme.palette.text)
             setHintTextColor(Theme.palette.muted)
-            setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
+            setPadding(dp(10f), dp(10f), dp(10f), dp(10f))
             minLines = 3
             gravity = Gravity.TOP
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-            background = rounded(Theme.palette.panelSunken, Theme.palette.line, 10f)
+            background = Ui.inputBackground(context)
             setText(rulesPrefs().getString("rules", ""))
         }
         ruleCard.addView(rule, LayoutParams(LayoutParams.MATCH_PARENT, dp(84f)))
@@ -509,10 +509,12 @@ private class AlbumImagePicker(
         private val onDone: (List<AlbumImage>) -> Unit,
 ) : LinearLayout(context) {
 
-    private val dialog = Dialog(context, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+    private val dialog = Dialog(context, com.spacelens.app.R.style.Theme_SpaceLens_Dialog)
     private val handler = Handler(Looper.getMainLooper())
     private val selected = HashSet<String>(initially)
-    private val pool = Executors.newFixedThreadPool(2)
+    private val pool = Executors.newFixedThreadPool(2) { r ->
+        Thread(r, "FL-Sample-Thumb").apply { isDaemon = true }
+    }
     private val adapter = Adapter()
     private val count = TextView(context)
 

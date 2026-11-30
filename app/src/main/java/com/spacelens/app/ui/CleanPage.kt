@@ -32,17 +32,22 @@ import com.spacelens.app.core.Trash
 import java.io.File
 import kotlin.math.max
 
-/** 清理页：重复文件 + 应用占用排行 + Shizuku 清缓存。 */
+/** 清理页：重复文件 + 应用占用排行 + Shizuku 清缓存。*/
 class CleanPage(context: Context) : LinearLayout(context) {
 
     var store: NodeStore? = null
     var rootPath: String = ""
     var tagStore: com.spacelens.app.core.ai.TagStore? = null
     var onAlbum: (() -> Unit)? = null
-    /** 批量删除成功后的 batchId，交给 MainActivity 弹 5 秒撤销条。 */
+    /** 批量删除成功后的 batchId，交给 MainActivity 做 5 秒撤销条。*/
     var onBatchDeleted: ((String) -> Unit)? = null
 
     private val segmentBar = LinearLayout(context)
+    /** 分段胶囊：indicator 在底层，segmentBar 盖在上面，文字始终可见。 */
+    private val segmentWrap = android.widget.FrameLayout(context)
+    private val indicator = View(context)
+    private var indicatorAnim: android.animation.ValueAnimator? = null
+
     private val dupChip = TextView(context)
     private val appChip = TextView(context)
     private val garbageChip = TextView(context)
@@ -53,7 +58,7 @@ class CleanPage(context: Context) : LinearLayout(context) {
     private val summary = TextView(context)
     private val status = TextView(context)
     private val progress = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal)
-    private val start = Button(context)
+    private val start = RefreshIconView(context)
     private val cancel = Button(context)
     private val body = LinearLayout(context)
     private val delete = Button(context)
@@ -119,7 +124,7 @@ class CleanPage(context: Context) : LinearLayout(context) {
         selectSegment(0)
     }
 
-    /** 仅 Debug：按段号切段并打印关键计数，测试脚手架。 */
+    /** 仅 Debug：按段号切段并打印关键计数，测试脚手架。*/
     fun debugSelectSegment(index: Int) {
         if (index in 0..3) selectSegment(index)
     }
@@ -171,15 +176,19 @@ class CleanPage(context: Context) : LinearLayout(context) {
         }
         segmentBar.addView(albumChip, LayoutParams(
                 LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        addView(segmentBar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        indicator.background = rounded(Theme.palette.brand, Theme.palette.brand, Radius.PILL)
+        indicator.isClickable = false
+        segmentWrap.addView(indicator, android.widget.FrameLayout.LayoutParams(0, 0))
+        segmentWrap.addView(segmentBar, android.widget.FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        addView(segmentWrap, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
 
     private fun styleSegments() {
         for ((i, chip) in arrayOf(dupChip, appChip, garbageChip, similarChip).withIndex()) {
             val active = i == segment
             chip.setTextColor(if (active) Theme.color.onBrand else Theme.palette.text2)
-            chip.background = rounded(if (active) Theme.palette.brand else Theme.palette.panelSunken,
-                    if (active) Theme.palette.brand else Theme.palette.line, Radius.PILL)
+            chip.background = null
         }
     }
 
@@ -188,6 +197,40 @@ class CleanPage(context: Context) : LinearLayout(context) {
         val old = segment
         segment = index
         styleSegments()
+        val chips = arrayOf(dupChip, appChip, garbageChip, similarChip)
+        segmentBar.post {
+            val chip = chips[index]
+            val params = indicator.layoutParams as android.widget.FrameLayout.LayoutParams
+            params.height = (segmentBar.height - dp(8f)).coerceAtLeast(1)
+            params.topMargin = segmentBar.top
+            val toX = chip.left.toFloat()
+            if (old < 0) {
+                // 首次落位：直接摆好，不播动画
+                params.width = chip.width.coerceAtLeast(1)
+                indicator.layoutParams = params
+                indicator.x = toX
+            } else {
+                params.width = indicator.width.coerceAtLeast(1)
+                indicator.layoutParams = params
+                indicatorAnim?.cancel()
+                val fromX = indicator.x
+                val fromW = params.width.toFloat()
+                val toW = chip.width.coerceAtLeast(1).toFloat()
+                val anim = android.animation.ValueAnimator.ofFloat(0f, 1f)
+                anim.duration = 220L
+                anim.interpolator = android.view.animation.PathInterpolator(
+                        0.22f, 0.9f, 0.3f, 1f)
+                anim.addUpdateListener { a ->
+                    val f = a.animatedValue as Float
+                    indicator.x = fromX + (toX - fromX) * f
+                    val lp = indicator.layoutParams
+                    lp.width = (fromW + (toW - fromW) * f).toInt().coerceAtLeast(1)
+                    indicator.layoutParams = lp
+                }
+                anim.start()
+                indicatorAnim = anim
+            }
+        }
         val sections = arrayOf(dupSection, appSection, garbageSection, similarSection)
         for (i in sections.indices) {
             if (i != index) {
@@ -205,7 +248,7 @@ class CleanPage(context: Context) : LinearLayout(context) {
         incoming.alpha = 0.4f
         incoming.animate()
                 .translationX(0f).alpha(1f)
-                .setDuration(200L)
+                .setDuration(220L)
                 .setInterpolator(android.view.animation.PathInterpolator(
                         0.22f, 0.9f, 0.3f, 1f))
                 .start()
@@ -217,6 +260,7 @@ class CleanPage(context: Context) : LinearLayout(context) {
                 similarSection.rootPath = rootPath
                 similarSection.tagStore = tagStore
                 similarSection.startIfNeeded()
+                similarSection.replayEnter()
             }
             else -> if (!started && !running) {
                 started = true
@@ -233,15 +277,45 @@ class CleanPage(context: Context) : LinearLayout(context) {
             typeface = Draw.SANS_MEDIUM
             setTextColor(Theme.palette.text)
         }
-        dupSection.addView(summary, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         status.apply {
             text = "同 size 且 ≥1MB 的文件才会做 SHA-256；可中断。"
             textSize = 13f
             setTextColor(Theme.palette.muted)
-            setPadding(0, dp(5f), 0, dp(6f))
+            setPadding(0, dp(3f), 0, dp(2f))
         }
-        dupSection.addView(status, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        // 标题行 + 状态行合成一列，圆圈垂直居中于这两行的整体
+        val headCol = LinearLayout(context).apply { orientation = VERTICAL }
+        headCol.addView(summary, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        headCol.addView(status, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        val headRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(2f), 0, dp(2f))
+        }
+        val circle = dp(36f)
+        start.setOnClickListener { startScan() }
+        cancel.apply {
+            text = "✕"
+            textSize = 14f
+            setTextColor(Theme.color.onBrand)
+            background = rounded(Theme.palette.brand, Theme.palette.brand, Radius.PILL)
+            minWidth = 0
+            minHeight = 0
+            isAllCaps = false
+            setPadding(0, 0, 0, 0)
+            visibility = View.GONE
+            setOnClickListener {
+                cancelFlag = true
+                cancel.isEnabled = false
+                status.text = "正在取消…"
+            }
+        }
+        headRow.addView(headCol, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        headRow.addView(start, LayoutParams(circle, circle))
+        headRow.addView(cancel, LayoutParams(circle, circle))
+        dupSection.addView(headRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         progress.max = 100
         progress.progress = 0
@@ -249,36 +323,13 @@ class CleanPage(context: Context) : LinearLayout(context) {
         progress.visibility = View.GONE
         dupSection.addView(progress, LayoutParams(LayoutParams.MATCH_PARENT, dp(4f)))
 
-        val tools = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(6f), 0, dp(6f))
-        }
-        start.text = "开始检查"
-        start.textSize = 12f
-        start.setTextColor(Theme.color.onBrand)
-        start.background = rounded(Theme.palette.brand, Theme.palette.brand, Radius.PILL)
-        start.setOnClickListener { startScan() }
-        cancel.text = "取消"
-        cancel.textSize = 12f
-        cancel.setTextColor(Theme.palette.brand)
-        cancel.background = rounded(Theme.palette.brandSoft, Theme.palette.brandSoft, Radius.PILL)
-        cancel.visibility = View.GONE
-        cancel.setOnClickListener {
-            cancelFlag = true
-            cancel.isEnabled = false
-            status.text = "正在取消…"
-        }
-        tools.addView(start, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        tools.addView(cancel, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        dupSection.addView(tools, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-
         val scroll = ScrollView(context).apply {
             isVerticalScrollBarEnabled = false
             clipToPadding = false
         }
         body.orientation = VERTICAL
         body.setPadding(0, 0, 0, dp(92f))
+
         scroll.addView(body, ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         dupSection.addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
@@ -334,7 +385,7 @@ class CleanPage(context: Context) : LinearLayout(context) {
         usageGate.orientation = VERTICAL
         usageGate.gravity = Gravity.CENTER
         usageGate.setPadding(dp(16f), dp(26f), dp(16f), dp(26f))
-        usageGate.background = rounded(Theme.palette.panelSoft, Theme.palette.line, Radius.PANEL)
+        Shadow.card(usageGate, Theme.palette.panelSoft, Theme.palette.line, Radius.PANEL)
         usageGate.visibility = View.GONE
         usageGate.addView(TextView(context).apply {
             text = "需要「使用情况访问」权限才能读取各应用占用"
@@ -525,7 +576,7 @@ class CleanPage(context: Context) : LinearLayout(context) {
             val card = LinearLayout(context).apply {
                 orientation = VERTICAL
                 setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
-                background = rounded(Theme.palette.panelSoft, Theme.palette.line, Radius.PANEL)
+                Shadow.card(this, Theme.palette.panelSoft, Theme.palette.line, Radius.PANEL)
             }
             val clp = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
             clp.bottomMargin = dp(8f)
@@ -703,7 +754,7 @@ class CleanPage(context: Context) : LinearLayout(context) {
     private fun buildShizukuCard() {
         shizukuCard.orientation = VERTICAL
         shizukuCard.setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
-        shizukuCard.background = rounded(Theme.palette.panelSoft, Theme.palette.line, Radius.PANEL)
+        Shadow.card(shizukuCard, Theme.palette.panelSoft, Theme.palette.line, Radius.PANEL)
         val lp = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
         lp.topMargin = dp(8f)
         shizukuCard.layoutParams = lp
@@ -743,7 +794,8 @@ class CleanPage(context: Context) : LinearLayout(context) {
         addView(similarSection, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
     }
 
-    fun onShown() {
+    fun onShown(animate: Boolean = true) {
+        if (animate) enterContent()
         refreshShizuku()
         if (segment == 1) {
             onAppSelected()
@@ -764,6 +816,20 @@ class CleanPage(context: Context) : LinearLayout(context) {
             started = true
             if ((store?.count ?: 0) > 1) startScan()
         }
+    }
+
+    /**
+     * 进入页面时内容容器渐入：alpha 0→1 + 8dp 上移，300ms softOut。
+     * 只动当前分段的容器，底部按钮条与顶栏不参与；Motion.enter 内部已 cancel 上一次，不残留。
+     */
+    private fun enterContent() {
+        val target = when (segment) {
+            1 -> appSection
+            2 -> garbageSection
+            3 -> similarSection
+            else -> dupSection
+        }
+        Motion.enter(target)
     }
 
     fun onResume() {
@@ -787,7 +853,7 @@ class CleanPage(context: Context) : LinearLayout(context) {
         }
     }
 
-    /** 撤销删除后：清缓存并重算重复分组（只算 store 内文件，不做全盘扫描）。 */
+    /** 撤销删除后：清缓存并重算重复分组（只查 store 内文件，不做全盘扫描）。*/
     fun refreshDuplicates() {
         reset()
         if (segment == 0) startScan()
@@ -801,6 +867,8 @@ class CleanPage(context: Context) : LinearLayout(context) {
         selected.clear()
         body.removeAllViews()
         start.isEnabled = true
+        start.visibility = View.VISIBLE
+        start.setBusy(false)
         cancel.visibility = View.GONE
         progress.visibility = View.GONE
         status.text = "同 size 且 ≥1MB 的文件才会做 SHA-256；可中断。"
@@ -1038,6 +1106,8 @@ class CleanPage(context: Context) : LinearLayout(context) {
         selected.clear()
         body.removeAllViews()
         start.isEnabled = false
+        start.visibility = View.GONE
+        start.setBusy(true)
         cancel.isEnabled = true
         cancel.visibility = View.VISIBLE
         progress.visibility = View.VISIBLE
@@ -1063,6 +1133,8 @@ class CleanPage(context: Context) : LinearLayout(context) {
                 if (my != generation) return@post
                 running = false
                 start.isEnabled = true
+                start.visibility = View.VISIBLE
+                start.setBusy(false)
                 cancel.visibility = View.GONE
                 progress.visibility = View.GONE
                 groups = result
@@ -1093,7 +1165,7 @@ class CleanPage(context: Context) : LinearLayout(context) {
             val groupCard = LinearLayout(context).apply {
                 orientation = VERTICAL
                 setPadding(dp(8f), dp(6f), dp(8f), dp(8f))
-                background = rounded(Theme.palette.panelSoft, Theme.palette.line, Radius.PANEL)
+                Shadow.card(this, Theme.palette.panelSoft, Theme.palette.line, Radius.PANEL)
             }
             val groupLp = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
             groupLp.bottomMargin = dp(10f)
@@ -1199,7 +1271,7 @@ class CleanPage(context: Context) : LinearLayout(context) {
             if (moved.isNotEmpty()) snapshot.markDeleted(moved)
             handler.post {
                 if (result.moved > 0) onBatchDeleted?.invoke(batch)
-                else toast(if (result.skipped > 0) "已移入 ${result.moved} 个，跳过 ${result.skipped} 个" else "已移入回收站 ${result.moved} 个")
+                else toast(if (result.skipped > 0) "已移入 ${result.moved} 个，跳过 ${result.skipped} 项" else "已移入回收站 ${result.moved} 项")
                 startScan()
             }
         }, "FileLens-CleanTrash").start()
@@ -1278,6 +1350,48 @@ class CleanPage(context: Context) : LinearLayout(context) {
     }
 
     private fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+
+    /**
+     * 圆形刷新按钮：实心 brand 圆底 + Draw.icon(REFRESH)，图标中心严格等于视图中心。
+     * busy 时 900ms/圈匀速旋转，停时复位到 0。
+     */
+    private inner class RefreshIconView(ctx: Context) : View(ctx) {
+        private val circle = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+                .apply { color = Theme.palette.brand }
+        private var rotationDeg = 0f
+        private var busy = false
+        private val spin = android.animation.ValueAnimator.ofFloat(0f, 360f).apply {
+            duration = 900L
+            repeatCount = android.animation.ValueAnimator.INFINITE
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener {
+                rotationDeg = it.animatedValue as Float
+                invalidate()
+            }
+        }
+
+        fun setBusy(b: Boolean) {
+            if (busy == b) return
+            busy = b
+            spin.cancel()
+            if (b) {
+                spin.start()
+            } else {
+                rotationDeg = 0f
+                invalidate()
+            }
+        }
+
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            val cx = width / 2f
+            val cy = height / 2f
+            canvas.drawCircle(cx, cy, minOf(cx, cy), circle)
+            canvas.save()
+            canvas.rotate(rotationDeg, cx, cy)
+            Draw.icon(canvas, Icon.REFRESH, cx, cy, dp(18f).toFloat(), Theme.color.onBrand, dp(1.9f).toFloat())
+            canvas.restore()
+        }
+    }
 
     private fun rounded(fill: Int, stroke: Int, radius: Float): GradientDrawable =
             GradientDrawable().apply {

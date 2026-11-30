@@ -98,22 +98,28 @@ object AlbumImages {
         if (input.isEmpty()) return emptyList()
         val out = arrayOfNulls<AlbumImage>(input.size)
         val done = AtomicInteger(0)
-        val threads = minOf(4, maxOf(1, Runtime.getRuntime().availableProcessors()))
-        val pool = Executors.newFixedThreadPool(threads)
-        val chunk = (input.size + threads - 1) / threads
+        val threads = ComputePool.threadCount()
+        val pool = ComputePool.newPool("FL-Album-Analyze")
+        // 大文件先入队；线程自己抢，避免静态分片把重文件全压给同一路。
+        val queue = java.util.concurrent.ConcurrentLinkedQueue(
+                input.indices.sortedByDescending { input[it].size })
         val futures = ArrayList<java.util.concurrent.Future<*>>(threads)
+        // P2#5 取证：按线程累计"处理张数/耗时"，用于验证负载是否均衡。
+        val threadStats = java.util.concurrent.ConcurrentHashMap<String, LongArray>()
         for (t in 0 until threads) {
-            val from = t * chunk
-            val to = minOf(input.size, from + chunk)
-            if (from >= to) break
+            if (queue.isEmpty()) break
             futures.add(pool.submit {
-                for (i in from until to) {
-                    if (cancelled()) break
+                val stat = threadStats.getOrPut(Thread.currentThread().name) { LongArray(2) }
+                while (!cancelled()) {
+                    val i = queue.poll() ?: break
+                    val t0 = System.nanoTime()
                     val img = input[i]
                     val info = Phash.fromFileInfo(img.path)
                     if (info != null) {
                         out[i] = img.copy(hash = info.hash, width = info.width, height = info.height)
                     }
+                    stat[0]++
+                    stat[1] += System.nanoTime() - t0
                     val doneNow = done.incrementAndGet()
                     if (doneNow == input.size || doneNow % 16 == 0) {
                         onProgress(doneNow, input.size)
@@ -129,6 +135,14 @@ object AlbumImages {
         }
         pool.shutdown()
         pool.awaitTermination(2, TimeUnit.SECONDS)
+        if (com.spacelens.app.BuildConfig.DEBUG && threadStats.isNotEmpty()) {
+            val sb = StringBuilder()
+            threadStats.entries.sortedBy { it.key }.forEach { e ->
+                sb.append(e.key).append(":n=").append(e.value[0])
+                        .append(",ms=").append(e.value[1] / 1_000_000).append("; ")
+            }
+            android.util.Log.d("FL-ALBUM", "enrich per-thread $sb")
+        }
         return out.filterNotNull()
     }
 }

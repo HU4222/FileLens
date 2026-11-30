@@ -40,6 +40,7 @@ class CategoryPage(context: Context) : LinearLayout(context) {
     private val notice = TextView(context)
     private val actionRow = LinearLayout(context)
     private val list = ListView(context)
+
     private val empty = TextView(context)
     private val adapter = Adapter()
 
@@ -116,6 +117,10 @@ class CategoryPage(context: Context) : LinearLayout(context) {
         refreshList()
     }
 
+    /**
+     * 进页渐入由 Insets.applyDialog() 统一负责（对话框 attach 后对 content 调 Motion.enter），
+     * 这里不再单独对内容容器播一次，否则两层 alpha/位移叠加，入场会重一倍。
+     */
     fun onShown() {
         refreshList()
     }

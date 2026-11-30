@@ -88,21 +88,23 @@ class SimilarImages {
         val done = AtomicInteger(0)
         // 2000 张图串行读文件时，瓶颈常常是每次 open/close 的存储延迟，不是 DCT。
         // 4 路并行把存储延迟叠起来；每路只持有一张 ≤96px 的位图，内存仍是有界的。
-        val threads = minOf(4, maxOf(1, Runtime.getRuntime().availableProcessors()))
-        val pool = Executors.newFixedThreadPool(threads)
-        val chunk = (total + threads - 1) / threads
+        val threads = ComputePool.threadCount()
+        val pool = ComputePool.newPool("FL-Similar")
+        val queue = java.util.concurrent.ConcurrentLinkedQueue(
+                candidates.indices.sortedByDescending { candidates[it].size })
         val futures = ArrayList<java.util.concurrent.Future<*>>(threads)
         for (t in 0 until threads) {
-            val from = t * chunk
-            val to = minOf(total, from + chunk)
-            if (from >= to) break
+            if (queue.isEmpty()) break
             futures.add(pool.submit {
-                for (i in from until to) {
-                    if (cancelled) break
+                while (!cancelled) {
+                    val i = queue.poll() ?: break
                     val item = candidates[i]
                     val hash = Phash.fromFile(item.path)
                     if (hash != null) hashed.add(item.copy(hash = hash))
-                    onProgress(done.incrementAndGet(), total)
+                    val doneNow = done.incrementAndGet()
+                    if (doneNow == total || doneNow % 16 == 0) {
+                        onProgress(doneNow, total)
+                    }
                 }
             })
         }

@@ -383,7 +383,7 @@ class AlbumReviewPage(
         }
         if (all.isEmpty()) return
         val activity = activity() ?: return
-        val dialog = Dialog(activity, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val dialog = Dialog(activity, com.spacelens.app.R.style.Theme_SpaceLens_Dialog)
         val page = LinearLayout(activity).apply {
             orientation = VERTICAL
             setBackgroundColor(Theme.palette.bg)
@@ -409,7 +409,9 @@ class AlbumReviewPage(
                 LinearLayout.LayoutParams.WRAP_CONTENT))
         page.addView(bar, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(48f)))
-        val pool = Executors.newFixedThreadPool(2)
+        val pool = Executors.newFixedThreadPool(2) { r ->
+            Thread(r, "FL-Album-Thumb").apply { isDaemon = true }
+        }
         val list = ListView(activity)
         list.divider = null
         list.dividerHeight = 0
