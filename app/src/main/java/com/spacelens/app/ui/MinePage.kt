@@ -9,7 +9,20 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.ScrollView
 
-/** 我的页：扫描范围、权限、主题、缓存、导出、关于。 */
+/**
+ * 我的页：扫描范围、权限、主题、缓存、导出、关于。
+ *
+ * **现状（2026-11-30 复核）：本页没有任何入口。** MainActivity 在 :392 构造它、:605 挂 onAction、
+ * updateMine() 喂状态，但全工程没有 `addView(minePage)` / `setContentView(minePage)`；
+ * 5 个页签是 空间/搜索/清理/传输/设置，NavRail 只有 4 项，`strings.xml` 里还留着旧五页时代的 `tab_mine`。
+ * 内容已并入设置页（权限 / AI 配置 / 外观 / 诊断 / 其他）。
+ *
+ * 处理方式按"待定废弃"保留（A）：
+ *   A 标注废弃（当前）：页面不动，入场动画就绪，接线后即可用；
+ *   B 在设置二级入口加一条「我的」，把本页当对话框内容挂上；
+ *   C 把本文件与 4 处引用移入 `垃圾站/`。
+ * updateMine() 已用 `isAttachedToWindow` 兜住，未接线时不再做无谓的主线程 IO。
+ */
 class MinePage(context: Context) : FrameLayout(context) {
 
     enum class Action {
@@ -29,14 +42,38 @@ class MinePage(context: Context) : FrameLayout(context) {
     var onAction: ((Action) -> Unit)? = null
     private var state = State()
     private val content = Content(context)
+    private val scrollHost = ScrollView(context)
+    /** 入场动画是否已播过：宿主没接线调用 onShown 时，挂载后自动补一次。 */
+    private var enterPlayed = false
 
     init {
-        val scroll = ScrollView(context)
-        scroll.isFillViewport = true
-        scroll.overScrollMode = OVER_SCROLL_NEVER
-        scroll.isVerticalScrollBarEnabled = false
-        scroll.addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        scrollHost.isFillViewport = true
+        scrollHost.overScrollMode = OVER_SCROLL_NEVER
+        scrollHost.isVerticalScrollBarEnabled = false
+        scrollHost.addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        addView(scrollHost, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
+
+    /**
+     * 进页渐入：alpha 0→1 + 8dp 上移，300ms softOut，只作用于内容容器。
+     * 与清理页（CleanPage.enterContent）/ 设置页（Motion.enter(scrollHost)）同一套：
+     * Motion.enter 内部已按 Motion.budget 降级，并 cancel 上一次，重复进入不残留。
+     */
+    fun onShown(animate: Boolean = true) {
+        enterPlayed = true
+        if (animate) {
+            Motion.enter(scrollHost)
+        } else {
+            scrollHost.alpha = 1f
+            scrollHost.translationY = 0f
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        // 目前没有任何宿主调用 onShown（本页还没接线到容器），挂载时先补一次，
+        // 免得这段在真正接线之前永远不生效；接线后由宿主按进页调用 onShown。
+        if (!enterPlayed && visibility == View.VISIBLE) onShown(true)
     }
 
     fun setState(state: State) {
@@ -99,7 +136,7 @@ class MinePage(context: Context) : FrameLayout(context) {
 
             // 头部
             val head = RectF(margin, y, w - margin, y + headerH)
-            Draw.card(canvas, head, Radius.PANEL * d, p.panel, p.line)
+            Draw.card(canvas, head, Radius.PANEL * d, p.panel, p.line, shadow = true)
             val mark = RectF(head.left + 18f * d, head.centerY() - 23f * d,
                     head.left + 64f * d, head.centerY() + 23f * d)
             val grad = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -159,7 +196,7 @@ class MinePage(context: Context) : FrameLayout(context) {
             canvas.drawText(title, margin + 2f * d, top + 13f * d, head)
             var y = top + sectionHead
             val card = RectF(margin, y, w - margin, y + rowH * rows.size)
-            Draw.card(canvas, card, Radius.PANEL * d, p.panel, p.line)
+            Draw.card(canvas, card, Radius.PANEL * d, p.panel, p.line, shadow = true)
             for (i in rows.indices) {
                 val (icon, label, action) = rows[i]
                 val rowTop = y + i * rowH

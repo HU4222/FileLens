@@ -760,8 +760,13 @@
     setTimeout(renderDlQueue, 300);
   });
 
+  // BUG-02：搜索请求序号，回来时比对，旧请求不得覆盖新结果。
+  let searchSeq = 0;
+
   function switchView(view) {
     state.view = view;
+    // BUG-01：离开浏览视图时退出多选。
+    if (view !== 'browse' && state.selectMode) exitSelect();
     $$('.view').forEach((v) => {
       const active = v.id === `view-${view}`;
       v.classList.toggle('is-active', active);
@@ -804,6 +809,10 @@
   }
 
   async function loadList(path) {
+    // BUG-01：切目录前先退出多选，避免把上一目录的选中项带进新目录。
+    if (state.selectMode) exitSelect();
+    // BUG-02：目录切换后，进行中的搜索请求作废。
+    ++searchSeq;
     if (state.searchOpen) {
       const bar = $('#searchBar');
       if (bar) bar.remove();
@@ -2350,15 +2359,20 @@
   }
 
   async function doSearch(q) {
+    const seq = ++searchSeq;
     state.searchQuery = q;
     state.searching = true;
     try {
       const d = await api(`/api/search?q=${encodeURIComponent(q)}&path=${encodeURIComponent(state.path)}`);
+      if (seq !== searchSeq) return;   // BUG-02：被更新的搜索取代，丢弃这次结果
       state.list = d.entries || d.results || [];   // 兼容旧安卓端返回 results
       state.animateList = true;
       renderBrowse();
     } catch (e) {
+      if (seq !== searchSeq) return;
       toast(e.message, true);
+    } finally {
+      if (seq === searchSeq) state.searching = false;
     }
   }
 

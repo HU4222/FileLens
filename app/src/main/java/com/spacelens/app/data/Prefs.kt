@@ -11,8 +11,13 @@ class Prefs(context: Context) {
     private val sp = context.applicationContext.getSharedPreferences("spacelens", Context.MODE_PRIVATE)
 
     var themeMode: ThemeMode
-        get() = ThemeMode.from(sp.getInt("theme_mode", ThemeMode.DARK.stored))
+        get() = ThemeMode.from(sp.getInt("theme_mode", ThemeMode.SYSTEM.stored))
         set(value) = sp.edit().putInt("theme_mode", value.stored).apply()
+
+    /** 切换主题后 recreate() 要回到的页签（-1 = 不指定）。 */
+    var pendingTab: Int
+        get() = sp.getInt("pending_tab", -1)
+        set(value) = sp.edit().putInt("pending_tab", value).apply()
 
     var rateMode: RateMode
         get() = RateMode.from(sp.getInt("rate_mode", RateMode.BALANCED.stored))

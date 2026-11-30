@@ -163,12 +163,16 @@ class MemoryPage(context: Context) : LinearLayout(context) {
             hint = "类别：项目 / 偏好 / 灵感"
             setText(item?.category ?: "项目")
             textSize = 13f
+            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+            background = Ui.inputBackground(context)
         }
         val body = EditText(context).apply {
             hint = "长期记忆正文"
             setText(item?.text ?: "")
             textSize = 13f
             minLines = 3
+            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+            background = Ui.inputBackground(context)
         }
         box.addView(category, LayoutParams(LayoutParams.MATCH_PARENT, dp(48f)))
         box.addView(body, LayoutParams(LayoutParams.MATCH_PARENT, dp(110f)))

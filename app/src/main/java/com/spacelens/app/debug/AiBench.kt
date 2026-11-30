@@ -7,6 +7,7 @@ import com.spacelens.app.core.ai.AiClassifier
 import com.spacelens.app.core.ai.Phash
 import com.spacelens.app.core.ai.SimilarImages
 import com.spacelens.app.core.ai.TagStore
+import com.spacelens.app.core.ai.ComputePool
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -38,8 +39,8 @@ object AiBench {
             val javaPeak = AtomicLong(0)
             val nativePeak = AtomicLong(0)
             val base = dir.absolutePath.trimEnd('/')
-            val threads = minOf(4, maxOf(1, Runtime.getRuntime().availableProcessors()))
-            val pool = Executors.newFixedThreadPool(threads)
+            val threads = ComputePool.threadCount()
+            val pool = ComputePool.newPool("FL-Bench")
             val chunk = (files.size + threads - 1) / threads
             val futures = ArrayList<java.util.concurrent.Future<*>>(threads)
             for (t in 0 until threads) {

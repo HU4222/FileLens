@@ -32,7 +32,7 @@ class OverviewPage(context: Context) : FrameLayout(context) {
     var onSettings: (() -> Unit)? = null
 
     private val scroll = ScrollView(context)
-    val scrollHost: View get() = scroll
+
     private val content = Content(context)
     private val scanGate = TextView(context)
     private val refreshIndicator = TextView(context)
@@ -59,6 +59,7 @@ class OverviewPage(context: Context) : FrameLayout(context) {
         scroll.isVerticalScrollBarEnabled = false
         scroll.addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        scroll.setOnScrollChangeListener { _, _, _, _, _ -> content.invalidate() }
         refreshIndicator.apply {
             text = "下拉刷新"
             textSize = Type.caption
@@ -157,7 +158,7 @@ class OverviewPage(context: Context) : FrameLayout(context) {
             refreshIndicator.translationY = -dp(56f).toFloat().toFloat()
             return
         }
-        Motion.tween(MotionDurations.ITEM, Ease::softOut, { t ->
+        Motion.tween(MotionDurations.REFRESH, Ease::softOut, { t ->
             content.translationY = start * (1f - t)
             refreshIndicator.translationY = -dp(56f).toFloat() * t
         })
@@ -175,7 +176,9 @@ class OverviewPage(context: Context) : FrameLayout(context) {
         if (shown) {
             animateNumber((totalBytes - freeBytes).coerceAtLeast(0L))
         }
-        content.requestLayout()
+        // 这里只换两个数字，Content 的高度是常量（contentHeight() 只由 dp 常量相加，见 :300-305），
+        // 重排算出来的还是同一个高度 —— requestLayout 是纯浪费：每次落位到首页都多一趟 measure+layout。
+        // 数字都画在 onDraw 里，invalidate 就够。
         content.invalidate()
     }
 
@@ -190,7 +193,9 @@ class OverviewPage(context: Context) : FrameLayout(context) {
         } else {
             categoryBytes = LongArray(7)
         }
-        content.requestLayout()
+        // 同上：summary / categoryBytes / scannedBytes 都只影响 onDraw 里的画法，
+        // Content 高度是常量（汇总卡固定占 summaryH=96dp，见 contentHeight() :300-305），
+        // 每次扫描结束都白跑一趟 measure+layout。updateScanProgress() 本来就只有 invalidate。
         content.invalidate()
         if (!shown) {
             shown = true
@@ -233,14 +238,19 @@ class OverviewPage(context: Context) : FrameLayout(context) {
     }
 
     fun showScanPermissionGate() {
+        // syncScanGate() 每次落位都会调到这里：已经显示时直接返回，
+        // 否则每落位一次就多一次 setVisibility 写入 + 一个 post。
+        if (scanGate.visibility == View.VISIBLE) return
         scanGate.visibility = View.VISIBLE
+        // 先按"还没量到高度"的估算让位一帧，真实数值由 :93-95 的布局监听校正。
         scanGate.post { applyGatePad() }
     }
 
     fun hideScanPermissionGate() {
-        scanGate.visibility = View.GONE
-        // 必须归零：反复开关不能把 padding 累积上去。
-        scroll.setPadding(0, 0, 0, 0)
+        if (scanGate.visibility != View.GONE) scanGate.visibility = View.GONE
+        // 必须归零：反复开关不能把 padding 累积上去。已经是 0 就不要 setPadding ——
+        // 这条每次落位都会走，同值重设在不同版本上可能把布局再点亮一次。
+        if (scroll.paddingBottom != 0) scroll.setPadding(0, 0, 0, 0)
     }
 
     /** 提示条浮在底部（bottomMargin 96dp），给它让出位置，别压住「空间分布」最后一行。 */
@@ -249,10 +259,13 @@ class OverviewPage(context: Context) : FrameLayout(context) {
         val base = (96 * d).toInt() + (12 * d).toInt()
         val gateH = scanGate.height
         // 首次 post 时可能还没测量完（height=0），退化成只加 96+12；布局完成后再校正一次。
-        scroll.setPadding(0, 0, 0, if (gateH > 0) base + gateH else base)
+        val want = if (gateH > 0) base + gateH else base
+        // 同值不设：这个函数既被 post 调、也被 gate 的布局监听调，同值重设会和布局互相触发。
+        if (scroll.paddingBottom != want) scroll.setPadding(0, 0, 0, want)
     }
 
-    fun onShown() {
+    fun onShown(animate: Boolean = true) {
+        if (animate) Motion.enter(scroll)
         if (!shown) {
             shown = true
             animateNumber((totalBytes - freeBytes).coerceAtLeast(0L))
@@ -312,6 +325,8 @@ class OverviewPage(context: Context) : FrameLayout(context) {
         override fun onDraw(canvas: Canvas) {
             val p = Theme.palette
             val w = width.toFloat()
+            // 自绘 View 没有 background：先铺满整块，避免滚动后旧色块残留在脏区外。
+            canvas.drawColor(p.bg)
             var y = 10f * d
 
             // ---- Hero 卡 ----

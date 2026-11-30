@@ -29,7 +29,6 @@ class TreePage(context: Context) : FrameLayout(context) {
     var onDeleteSelection: (() -> Unit)? = null
     var onSelectAllSelection: (() -> Unit)? = null
     var onSearch: (() -> Unit)? = null
-    var onFileTap: ((Int) -> Unit)? = null
     /** 1.4.1：列表长按弹原生菜单（改名/移动/新建/多选）。 */
     var onItemMenu: ((Int) -> Unit)? = null
 
@@ -38,6 +37,10 @@ class TreePage(context: Context) : FrameLayout(context) {
     private val treemap = TreemapView(context)
     private val list = ListView(context)
     private var activeView = 0
+    /** 视图切换动画的代数：旧动画回调过期就丢弃，避免连点导致新内容被反复重置。 */
+    private var viewAnimGen = 0
+    /** 列表刷新方向：+1 进子目录（右侧滑入），-1 返回上级（左侧滑入），0 普通刷新。 */
+    private var navDir = 0
     private var selectedNodes: Set<Int> = emptySet()
     private var selectionActive = false
     private var sortMode = 0
@@ -51,6 +54,32 @@ class TreePage(context: Context) : FrameLayout(context) {
         private set
     private var scanning = false
     private var progress: Scanner.ScanProgress? = null
+
+    // P2#7：扫描中每 300ms 采一次图形快照（与扫描速度解耦），数字同步插值滚动。
+    private val ticker = android.os.Handler(android.os.Looper.getMainLooper())
+    private val scanTick = object : Runnable {
+        override fun run() {
+            if (!scanning) return
+            if (activeView == 0) store?.let { treemap.pushSnapshot(it, rootIndex) }
+            ticker.postDelayed(this, 300L)
+        }
+    }
+    private var shownFiles = 0f
+    private var shownBytes = 0f
+    private var numberAnim: Motion.Animation? = null
+    /** 进度环的分母：已用空间（扫描器没有"总数"，用已用量做百分比基准）。 */
+    private var scanTotalBytes = 0L
+
+    private fun stopTick() {
+        ticker.removeCallbacks(scanTick)
+        numberAnim?.cancel()
+        numberAnim = null
+    }
+
+    override fun onDetachedFromWindow() {
+        stopTick()
+        super.onDetachedFromWindow()
+    }
 
     init {
         val column = LinearLayout(context).apply {
@@ -89,7 +118,8 @@ class TreePage(context: Context) : FrameLayout(context) {
             android.util.Log.i("FileLensTree", "drill node=$node depth=$depth")
             if (depth <= 6) showRoot(node)
         }
-        treemap.onNodeTap = { node -> onFileTap?.invoke(node) }
+        // 树图单击不再弹详情浮层（用户要求）；列表视图的行点击走自己的回调，不受影响。
+        treemap.onNodeTap = { }
         treemap.onLongPressNode = { node -> onNodeLongPress?.invoke(node) }
         treemap.onAggregateTap = { nodes -> onAggregateTap?.invoke(nodes) }
         treemap.onSelectionToggle = { node -> onSelectionToggle?.invoke(node) }
@@ -128,6 +158,7 @@ class TreePage(context: Context) : FrameLayout(context) {
         rootIndex = 0
         scanning = false
         progress = null
+        top.setScanPhase(false)
         top.rootName = rootName
         treemap.setScanning(false)
         treemap.setEmpty("还没有空间树")
@@ -140,6 +171,7 @@ class TreePage(context: Context) : FrameLayout(context) {
         this.rootIndex = root
         scanning = false
         progress = null
+        top.setScanPhase(false)
         top.rootName = store.nameOf(0)
         treemap.setScanning(false)
         treemap.setTree(store, root)
@@ -152,21 +184,51 @@ class TreePage(context: Context) : FrameLayout(context) {
         this.rootIndex = 0
         scanning = true
         progress = null
+        shownFiles = 0f
+        shownBytes = 0f
         top.rootName = rootName
         treemap.setScanning(true)
         treemap.setTree(store, 0)
         treemap.setEmptyHint("正在扫描…")
         top.invalidate()
+        stopTick()
+        ticker.postDelayed(scanTick, 300L)
+        scanTotalBytes = try {
+            val st = android.os.StatFs(android.os.Environment.getExternalStorageDirectory().absolutePath)
+            (st.totalBytes - st.availableBytes).coerceAtLeast(1L)
+        } catch (_: Throwable) {
+            0L
+        }
+        top.setScanPct(0f)
+        top.setScanPhase(true)
         onRootChanged?.invoke(0)
     }
 
     fun updateProgress(p: Scanner.ScanProgress) {
         progress = p
-        if (scanning) {
-            treemap.onScanProgress(p.items)
-            treemap.refresh()
-            top.invalidate()
+        if (!scanning) return
+        // 进度环：按已扫描字节 / 已用空间给百分比（扫描中封顶 99%，收尾才到 100）。
+        if (scanTotalBytes > 0) {
+            top.setScanPct((p.bytes.toFloat() / scanTotalBytes).coerceIn(0f, 0.99f))
         }
+        // 数字跟着方块一起滚：300ms softOut 插值到最新值；动画关闭时直接落终值。
+        val scale = Motion.animationScale(top)
+        val fromF = shownFiles
+        val fromB = shownBytes
+        val toF = p.files.toFloat()
+        val toB = p.bytes.toFloat()
+        numberAnim?.cancel()
+        if (scale <= 0f) {
+            shownFiles = toF
+            shownBytes = toB
+            top.invalidate()
+            return
+        }
+        numberAnim = Motion.tween((300f * scale).toInt(), Ease::softOut, { t ->
+            shownFiles = fromF + (toF - fromF) * t
+            shownBytes = fromB + (toB - fromB) * t
+            top.invalidate()
+        })
     }
 
     fun finishScan(store: NodeStore, summaryRootName: String) {
@@ -174,9 +236,15 @@ class TreePage(context: Context) : FrameLayout(context) {
         scanning = false
         progress = null
         rootIndex = 0
+        scanTotalBytes = 0L
+        stopTick()
+        top.setScanPct(1f)
+        top.setScanPhase(false)
         top.rootName = summaryRootName
         treemap.setScanning(false)
-        treemap.setTree(store, 0)
+        // 收尾也走增量合并：最后 300ms 弹簧收敛到最终布局，不再逐块点亮。
+        // 掉出布局的旧块在每一帧合并里就已经丢掉（TreemapView.rebuild），收尾不需要特殊处理。
+        treemap.pushSnapshot(store, 0)
         top.invalidate()
         onRootChanged?.invoke(0)
     }
@@ -185,17 +253,32 @@ class TreePage(context: Context) : FrameLayout(context) {
         this.store = store
         scanning = false
         progress = null
+        scanTotalBytes = 0L
+        stopTick()
+        top.setScanPhase(false)
         top.invalidate()
         treemap.refresh()
     }
 
     fun showTree() {
+        if (activeView == 0) return
         activeView = 0
-        treemap.visibility = View.VISIBLE
-        list.visibility = View.GONE
-        sortHeader.visibility = View.GONE
+        navDir = 0
         top.setView(0)
         top.invalidate()
+        val hides = ArrayList<View>(2)
+        if (sortHeader.visibility == View.VISIBLE) hides.add(sortHeader)
+        if (list.visibility == View.VISIBLE) hides.add(list)
+        crossFade(hides) {
+            if (activeView != 0) return@crossFade
+            sortHeader.visibility = View.GONE
+            list.visibility = View.GONE
+            list.alpha = 1f
+            list.translationX = 0f
+            treemap.alpha = 1f
+            treemap.visibility = View.VISIBLE
+            Motion.enter(treemap)
+        }
     }
 
     private fun showList() {
@@ -312,6 +395,59 @@ class TreePage(context: Context) : FrameLayout(context) {
         }
         top.setView(1)
         top.invalidate()
+        val dir = navDir
+        navDir = 0
+        val hides = if (treemap.visibility == View.VISIBLE) listOf<View>(treemap) else emptyList()
+        crossFade(hides) {
+            if (activeView != 1) return@crossFade
+            treemap.visibility = View.GONE
+            treemap.alpha = 1f
+            sortHeader.visibility = View.VISIBLE
+            sortHeader.alpha = 1f
+            list.visibility = View.VISIBLE
+            if (dir != 0) {
+                // 进子目录 / 返回上级：从一侧 8% 宽度滑入 + 淡入（PAGE + apple）
+                list.animate().cancel()
+                val d = resources.displayMetrics.density
+                val w = if (list.width > 0) list.width.toFloat()
+                    else resources.displayMetrics.widthPixels.toFloat()
+                list.translationX = dir * 0.08f * w
+                list.alpha = 0.4f
+                list.animate().translationX(0f).alpha(1f)
+                        .setDuration(MotionDurations.PAGE.toLong())
+                        .setInterpolator(android.view.animation.Interpolator { Ease.apple(it) })
+                        .start()
+            } else {
+                list.translationX = 0f
+                list.alpha = 1f
+                Motion.enter(list)
+            }
+        }
+    }
+
+    /**
+     * 视图切换：旧内容先按 FADE 淡出，全部结束后再显示新内容并由调用方播 enter。
+     * 旧动画被新的切换取代时，旧回调按代数丢弃。
+     */
+    private fun crossFade(hides: List<View>, showNew: () -> Unit) {
+        val gen = ++viewAnimGen
+        if (hides.isEmpty()) {
+            showNew()
+            return
+        }
+        var remaining = hides.size
+        for (v in hides) {
+            v.animate().cancel()
+            v.animate().alpha(0f)
+                    .setDuration(MotionDurations.FADE.toLong())
+                    .withEndAction {
+                        if (gen != viewAnimGen) return@withEndAction
+                        v.visibility = View.GONE
+                        v.alpha = 1f
+                        remaining--
+                        if (remaining == 0) showNew()
+                    }.start()
+        }
     }
 
     private fun refreshViews() {
@@ -333,9 +469,16 @@ class TreePage(context: Context) : FrameLayout(context) {
         onSelectionToggle?.invoke(node)
     }
 
-    fun showRoot(node: Int) {        val s = store ?: return
+    fun showRoot(node: Int) {
+        val s = store ?: return
         if (node !in 0 until s.count) return
         if (s.depthOf(node) > 6) return
+        // 记录导航方向，供列表的横向滑入使用（树图视图忽略）
+        navDir = when {
+            node == s.parentOf(rootIndex) -> -1
+            s.parentOf(node) == rootIndex -> 1
+            else -> 0
+        }
         rootIndex = node
         treemap.setRoot(node)
         top.invalidate()
@@ -402,7 +545,6 @@ class TreePage(context: Context) : FrameLayout(context) {
         var onUnavailable: ((String) -> Unit)? = null
         var onTreeView: (() -> Unit)? = null
         var onSearch: (() -> Unit)? = null
-    var onFileTap: ((Int) -> Unit)? = null
         private var viewMode = 0
 
         fun setView(mode: Int) {
@@ -415,6 +557,38 @@ class TreePage(context: Context) : FrameLayout(context) {
         private val chipRects = Array(3) { RectF() }
         private val crumbRects = HashMap<Int, RectF>()
         private var pressed = -1
+
+        // P2#9：右上角控件语义拆分 —— 空闲只有箭头；扫描中环 + 百分比（箭头淡出）；完成环消失箭头淡入。
+        private var scanPct = 0f
+        private var arrowAlpha = 1f
+        private var ringAlpha = 0f
+        private var phaseAnim: Motion.Animation? = null
+
+        fun setScanPct(v: Float) {
+            scanPct = v.coerceIn(0f, 1f)
+            invalidate()
+        }
+
+        fun setScanPhase(active: Boolean) {
+            phaseAnim?.cancel()
+            phaseAnim = null
+            val fromA = arrowAlpha
+            val fromR = ringAlpha
+            val toA = if (active) 0f else 1f
+            val toR = if (active) 1f else 0f
+            val scale = Motion.animationScale(this)
+            if (scale <= 0f) {
+                arrowAlpha = toA
+                ringAlpha = toR
+                invalidate()
+                return
+            }
+            phaseAnim = Motion.tween((200f * scale).toInt(), Ease::softOut, { t ->
+                arrowAlpha = fromA + (toA - fromA) * t
+                ringAlpha = fromR + (toR - fromR) * t
+                invalidate()
+            })
+        }
 
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), totalH.toInt())
@@ -460,9 +634,9 @@ class TreePage(context: Context) : FrameLayout(context) {
 
             val statPaint = Draw.text(context, 11f, p.muted)
             val stat = when {
-                scanning -> progress?.let {
-                    "扫描中 · ${Fmt.count(it.files.toLong())} 文件 · ${Fmt.bytes(it.bytes)}"
-                } ?: "扫描中…"
+                scanning -> if (progress == null) "扫描中…"
+                        else "扫描中 · ${Fmt.count(shownFiles.toLong())} 文件 · " +
+                                Fmt.bytes(shownBytes.toLong())
                 s != null && s.count > 0 -> {
                     if (compact) "${Fmt.count(s.filesOf(rootIndex).toLong())} 文件 · ${Fmt.bytes(s.sizeOf(rootIndex))}"
                     else "${Fmt.count(s.filesOf(rootIndex).toLong())} 文件 · " +
@@ -476,23 +650,16 @@ class TreePage(context: Context) : FrameLayout(context) {
             scanRect.set(root.right - scanW - 12f * d, root.centerY() - 16f * d,
                     root.right - 12f * d, root.centerY() + 16f * d)
             reg("scan", if (scanning) "停止" else "重扫", scanRect)
-            if (compact) {
-                canvas.drawCircle(scanRect.centerX(), scanRect.centerY(), 16f * d,
-                        Draw.fill(if (scanning) Theme.alpha(p.danger, 32) else p.brand))
-                if (scanning) {
-                    Draw.icon(canvas, Icon.CLOSE, scanRect.centerX(), scanRect.centerY(),
-                            14f * d, p.danger, 1.8f * d)
-                } else {
-                    Draw.icon(canvas, Icon.REFRESH, scanRect.centerX(), scanRect.centerY(),
-                            16f * d, Theme.color.mediaText, 1.8f * d)
-                }
-            } else {
-                canvas.drawRoundRect(scanRect, scanRect.height() / 2f, scanRect.height() / 2f,
-                        Draw.fill(if (scanning) Theme.alpha(p.danger, 32) else p.brand))
-                val sp = Draw.text(context, 10.5f,
-                        if (scanning) p.danger else Theme.color.mediaText, medium = true, align = Paint.Align.CENTER)
-                canvas.drawText(if (scanning) "停止" else if (s != null && s.count > 1) "重扫" else "扫描",
-                        scanRect.centerX(), scanRect.centerY() + 3.8f * d, sp)
+            drawScanControl(canvas, p, compact)
+
+            // 进度另用顶栏下沿 2dp 细线；空闲（环不可见）时不画。
+            if (ringAlpha > 0.01f) {
+                val lineY = root.bottom + 1f * d
+                val lineH = 2f * d
+                canvas.drawRect(root.left, lineY, root.right, lineY + lineH,
+                        Draw.fill(Theme.alpha(p.brand, 30)))
+                canvas.drawRect(root.left, lineY, root.left + root.width() * scanPct, lineY + lineH,
+                        Draw.fill(Theme.alpha(p.brand, (255 * ringAlpha).toInt())))
             }
             y = root.bottom + 2f * d
 
@@ -595,6 +762,40 @@ class TreePage(context: Context) : FrameLayout(context) {
             return super.onTouchEvent(event)
         }
 
+        /**
+         * 右上角扫描控件：空闲只有箭头；扫描中环 + 百分比，箭头淡出（不再能触发重扫，环区域仍是停止）；
+         * 完成后环消失、箭头淡入。环从 -90° 顺时针，相位切换 200ms。
+         */
+        private fun drawScanControl(canvas: Canvas, p: Palette, compact: Boolean) {
+            val cx = scanRect.centerX()
+            val cy = scanRect.centerY()
+            val radius = 15f * d
+            if (ringAlpha > 0.01f) {
+                val a = (255 * ringAlpha).toInt().coerceIn(0, 255)
+                canvas.drawCircle(cx, cy, radius,
+                        Draw.stroke(Theme.alpha(p.brand, (a * 0.22f).toInt().coerceIn(0, 255)), 2f * d))
+                if (scanPct > 0.002f) {
+                    val box = RectF(cx - radius, cy - radius, cx + radius, cy + radius)
+                    canvas.drawArc(box, -90f, 360f * scanPct, false,
+                            Draw.stroke(Theme.alpha(p.brand, a), 2f * d))
+                }
+                val txt = Draw.text(context, 10f, Theme.alpha(p.brand, a),
+                        medium = true, align = Paint.Align.CENTER)
+                // 百分比必须落在环内：环内可用宽 = 2*(半径 - 描边)。
+                // 10sp 下「100%」实宽 ≈73px，而环形内宽只有 71.5px（density 2.75）——
+                // 三位数默认就会顶到描边上，系统字体放大后「42%」也会。
+                // 放不下时去掉百分号（环里本来就表示百分比），不缩字号、不改行高。
+                val inner = 2f * (radius - 2f * d)
+                val num = (scanPct * 100).toInt().toString()
+                val label = if (txt.measureText(num + "%") > inner) num else num + "%"
+                canvas.drawText(label, cx, cy + 3.4f * d, txt)
+            }
+            if (arrowAlpha > 0.01f) {
+                Draw.icon(canvas, Icon.REFRESH, cx, cy, if (compact) 17f * d else 18f * d,
+                        Theme.alpha(p.brand, (255 * arrowAlpha).toInt().coerceIn(0, 255)), 1.9f * d)
+            }
+        }
+
         private fun crumbHit(x: Float, y: Float): Int {
             for ((node, rect) in crumbRects) if (rect.contains(x, y)) return node
             return -1
@@ -637,7 +838,9 @@ class TreePage(context: Context) : FrameLayout(context) {
                     style = Paint.Style.STROKE
                     strokeWidth = 1.8f * d
                     strokeCap = Paint.Cap.ROUND
-                    color = Theme.color.icon
+                    // 勾号画在 brand 实心圆上：取反色一侧（浅色主题白勾 / 深色主题近黑勾），
+                    // 不再用 Color.BLACK 字面量（DS-P1 要求 ui/ 内字面量归零）。
+                    color = if (p.dark) p.bg else p.panel
                 })
             }
         }

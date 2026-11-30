@@ -69,6 +69,8 @@ class TransferPage(context: Context) : FrameLayout(context) {
     }
 
     private val status = TextView(context)
+    /** 原生外壳的顶部状态条；入场动画只作用于它，WebView 内容不参与。 */
+    private val bar = LinearLayout(context)
     private val port = TextView(context)
     private val refresh = TextView(context)
     private val qrButton = TextView(context)
@@ -123,9 +125,10 @@ class TransferPage(context: Context) : FrameLayout(context) {
     init {
         clipChildren = false
         setBackgroundColor(Theme.palette.bg)
+        // 顶栏不再随滚动收缩，这里原本的 onScrollProgress 回调已删除。
 
         val content = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        val bar = LinearLayout(context).apply {
+        bar.apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16f), 0, dp(12f), 0)
@@ -215,16 +218,29 @@ class TransferPage(context: Context) : FrameLayout(context) {
 
         web.apply {
             visibility = View.INVISIBLE
-            setBackgroundColor(Theme.palette.panel)
+            // 网页底色跟随 App 主题（页面内的深/浅由 data-theme 决定，这里只补 WebView 自身）。
+            setBackgroundColor(Theme.palette.bg)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.cacheMode = WebSettings.LOAD_NO_CACHE
             settings.allowFileAccess = false
             settings.allowContentAccess = false
+            // 关掉系统强制深色：否则 App 选浅色而系统深色时，网页仍被反色。
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                settings.forceDark = WebSettings.FORCE_DARK_OFF
+            }
             setPadding(0, 0, 0, dp(92f))
             webViewClient = object : WebViewClient() {
+                override fun onPageStarted(view: WebView?, url: String?,
+                                           favicon: android.graphics.Bitmap?) {
+                    super.onPageStarted(view, url, favicon)
+                    // 首帧就把主题定下来，避免先按系统色画一帧再跳。
+                    injectTheme(view)
+                }
+
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
+                    injectTheme(view)
                     injectEmbedCss(view)
                     injectViewBridge(view)
                 }
@@ -559,7 +575,7 @@ class TransferPage(context: Context) : FrameLayout(context) {
     private fun scaleMain(target: Float) {
         pressAnim?.cancel()
         val from = mainBall.scaleX
-        pressAnim = Motion.tween(130, Ease::softOut, { t ->
+        pressAnim = Motion.tween(MotionDurations.PRESS, Ease::softOut, { t ->
             val v = from + (target - from) * t
             mainBall.scaleX = v
             mainBall.scaleY = v
@@ -569,7 +585,7 @@ class TransferPage(context: Context) : FrameLayout(context) {
     private fun pulseSatellite(ball: FrameLayout) {
         ball.scaleX = 0.9f
         ball.scaleY = 0.9f
-        Motion.tween(120, Ease::softOut, { t ->
+        Motion.tween(MotionDurations.PRESS, Ease::softOut, { t ->
             val v = 0.9f + 0.1f * t
             ball.scaleX = v
             ball.scaleY = v
@@ -584,7 +600,7 @@ class TransferPage(context: Context) : FrameLayout(context) {
         scrimAnim?.cancel()
         scrim.visibility = View.VISIBLE
         val fromScrim = scrim.alpha
-        scrimAnim = Motion.tween(150, Ease::linear, { t ->
+        scrimAnim = Motion.tween(MotionDurations.FADE, Ease::softOut, { t ->
             scrim.alpha = fromScrim + (1f - fromScrim) * t
         })
         for (i in satBalls.indices) {
@@ -594,11 +610,12 @@ class TransferPage(context: Context) : FrameLayout(context) {
         val fromScale = FloatArray(satBalls.size) { satBalls[it].scaleX }
         val fromAlpha = FloatArray(satBalls.size) { satBalls[it].alpha }
         val fromY = FloatArray(satBalls.size) { satBalls[it].translationY }
-        ballAnim = Motion.tween(280, Ease::linear, { t ->
-            val elapsed = t * 280f
+        ballAnim = Motion.tween(MotionDurations.REFRESH, Ease::linear, { t ->
+            val durMs = MotionDurations.REFRESH
+            val elapsed = t * durMs
             for (i in satBalls.indices) {
                 val delay = i * 35f
-                val local = ((elapsed - delay) / (280f - delay)).coerceIn(0f, 1f)
+                val local = ((elapsed - delay) / (durMs - delay)).coerceIn(0f, 1f)
                 val e = ballEase(local)
                 satBalls[i].translationY = fromY[i] * (1f - e)
                 satBalls[i].scaleX = fromScale[i] + (1f - fromScale[i]) * e
@@ -620,7 +637,7 @@ class TransferPage(context: Context) : FrameLayout(context) {
         ballAnim?.cancel()
         scrimAnim?.cancel()
         val fromScrim = scrim.alpha
-        scrimAnim = Motion.tween(150, Ease::linear, { t ->
+        scrimAnim = Motion.tween(MotionDurations.FADE, Ease.mirror(Ease::softOut), { t ->
             scrim.alpha = fromScrim * (1f - t)
         }, {
             scrim.visibility = View.GONE
@@ -629,12 +646,13 @@ class TransferPage(context: Context) : FrameLayout(context) {
         val fromAlpha = FloatArray(satBalls.size) { satBalls[it].alpha }
         val fromY = FloatArray(satBalls.size) { satBalls[it].translationY }
         val targetY = dp(20f).toFloat()
-        ballAnim = Motion.tween(200, Ease::linear, { t ->
-            val elapsed = t * 200f
+        ballAnim = Motion.tween(MotionDurations.REFRESH, Ease::linear, { t ->
+            val durMs = MotionDurations.REFRESH
+            val elapsed = t * durMs
             for (i in satBalls.indices) {
                 // 从上往下收：最上面的 i=3 先动。
                 val delay = (satBalls.size - 1 - i) * 25f
-                val local = ((elapsed - delay) / (200f - delay)).coerceIn(0f, 1f)
+                val local = ((elapsed - delay) / (durMs - delay)).coerceIn(0f, 1f)
                 val e = ballEase(local)
                 satBalls[i].translationY = fromY[i] + (targetY - fromY[i]) * e
                 satBalls[i].scaleX = fromScale[i] + (0.72f - fromScale[i]) * e
@@ -691,6 +709,18 @@ class TransferPage(context: Context) : FrameLayout(context) {
         web.evaluateJavascript(js, null)
     }
 
+    /**
+     * 把 App 当前主题告诉网页层：styles.css 已按 :root[data-theme] 分好两套变量。
+     * onPageStarted 时 documentElement 往往还没建好，脚本自己等 DOMContentLoaded 再补一次。
+     */
+    private fun injectTheme(view: WebView?) {
+        val t = if (Theme.palette.dark) "dark" else "light"
+        view?.evaluateJavascript(
+                "(function(t){var a=function(){if(document.documentElement)" +
+                        "document.documentElement.setAttribute('data-theme',t);};" +
+                        "a();document.addEventListener('DOMContentLoaded',a,{once:true});})('$t')", null)
+    }
+
     private fun injectEmbedCss(view: WebView?) {
         val js = """
             (function(){
@@ -737,8 +767,14 @@ class TransferPage(context: Context) : FrameLayout(context) {
               var last=false;
               function check(){
                 var el=document.getElementById('sheet')||document.querySelector('.sheet');
-                var open=!!(el&&el.offsetParent!==null&&getComputedStyle(el).display!=='none'&&
-                  el.getBoundingClientRect().height>0);
+                // BUG-03：弹层是 position:fixed，offsetParent 恒为 null，不能用它判断开合。
+                // 改用 getClientRects() + 计算样式。
+                var open=false;
+                if(el){
+                  var cs=getComputedStyle(el);
+                  open=!!(el.getClientRects().length>0&&cs.display!=='none'&&
+                    cs.visibility!=='hidden'&&Number(cs.opacity)>0.01);
+                }
                 if(open!==last){last=open;window.__dlSheet(open);}
               }
               new MutationObserver(check).observe(document.body,
@@ -885,9 +921,11 @@ class TransferPage(context: Context) : FrameLayout(context) {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
     }
 
-    fun onShown() {
+    fun onShown(animate: Boolean = true) {
         // 传输服务默认关闭，只有用户点状态点或「开启传输服务」才启动。
         updateUi()
+        // 只对原生外壳做入场：服务关闭时是空态页，开启后是顶部状态条；WebView 内容不参与。
+        if (animate) Motion.enter(if (closedView.visibility == View.VISIBLE) closedView else bar)
     }
 
     fun onResume() {
@@ -1157,7 +1195,7 @@ class TransferPage(context: Context) : FrameLayout(context) {
         panel.alpha = 0f
         sheet.translationY = dp(24f).toFloat()
         Motion.tween(MotionDurations.FADE, update = { t -> panel.alpha = t })
-        Motion.tween(MotionDurations.SHEET, Ease::softOut, { t ->
+        Motion.tween(MotionDurations.SHEET, Ease::apple, { t ->
             sheet.translationY = (1f - t) * dp(24f)
         })
     }

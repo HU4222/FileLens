@@ -102,8 +102,8 @@ class AiChatPage(
             maxLines = 4
             setTextColor(Theme.palette.text)
             setHintTextColor(Theme.palette.muted)
-            setPadding(dp(12f), dp(9f), dp(12f), dp(9f))
-            background = rounded(Theme.palette.panel, Theme.palette.line, 12f)
+            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+            background = Ui.inputBackground(context)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
         }
         addView(input, LayoutParams(LayoutParams.MATCH_PARENT, dp(76f)).apply { topMargin = dp(6f) })

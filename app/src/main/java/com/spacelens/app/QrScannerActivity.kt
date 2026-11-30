@@ -100,7 +100,9 @@ class QrScannerActivity : androidx.activity.ComponentActivity() {
                 val analysis = ImageAnalysis.Builder()
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
-                analysis.setAnalyzer(Executors.newSingleThreadExecutor()) { imageProxy ->
+                analysis.setAnalyzer(Executors.newSingleThreadExecutor { r ->
+                    Thread(r, "FL-Qr-Scan").apply { isDaemon = true }
+                }) { imageProxy ->
                     if (!decoded) {
                         val bmp = imageProxy.toBitmap()
                         decodeQr(bmp)?.let { result ->

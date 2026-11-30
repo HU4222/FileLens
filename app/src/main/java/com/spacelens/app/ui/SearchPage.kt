@@ -57,6 +57,7 @@ class SearchPage(context: Context) : LinearLayout(context) {
     private val chips = LinearLayout(context)
     private val status = TextView(context)
     private val list = ListView(context)
+
     private val adapter = HitAdapter()
     private val handler = Handler(Looper.getMainLooper())
     private val seq = AtomicInteger(0)
@@ -70,12 +71,12 @@ class SearchPage(context: Context) : LinearLayout(context) {
     private var rendering = false
 
     private val types = LinkedHashSet<Int>()
-    private var sizeMode = 0          // 0=全部, 1=<1MB, 2=1–10MB, 3=>10MB, 4=>100MB
-    private var timeMode = 0          // 0=全部, 1=7天, 2=30天, 3=更早
-    private var sortMode = 1          // 0=名称(升序), 1=大小(降序), 2=时间(降序)
     private var keepScrollPos = -1    // 切排序时保持列表位置
+    // P2#8：同一查询下切排序/筛选时，按路径匹配做可见项位移；>200 项退化为淡入淡出。
+    private var lastScheduledQuery: String? = null
+    private var pendingMove: HashMap<String, Int>? = null
+    private val moveMaxItems = 200
     private var keepScrollTop = 0
-    private val sortRow = LinearLayout(context)
     private val clearBtn = TextView(context)
     private val semanticBar = LinearLayout(context)
     private val semanticBtn = TextView(context)
@@ -99,11 +100,12 @@ class SearchPage(context: Context) : LinearLayout(context) {
             setTextColor(Theme.palette.text)
             setHintTextColor(Theme.palette.muted)
             setPadding(dp(14f), dp(10f), dp(14f), dp(10f))
-            background = rounded(Theme.palette.panelSoft, Theme.palette.line, Radius.SM, 1f)
+            background = Ui.inputBackground(context)
+
             setOnFocusChangeListener { _, focused ->
                 background = rounded(Theme.palette.panelSoft,
                         if (focused) Theme.palette.brand else Theme.palette.line,
-                        Radius.SM, if (focused) 1.5f else 1f)
+                        14f)
             }
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -133,9 +135,6 @@ class SearchPage(context: Context) : LinearLayout(context) {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         addView(scroller, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
-        sortRow.orientation = HORIZONTAL
-        sortRow.setPadding(0, dp(2f), 0, 0)
-        addView(sortRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         status.apply {
             textSize = 13f
@@ -153,7 +152,7 @@ class SearchPage(context: Context) : LinearLayout(context) {
             textSize = 12f
             setTextColor(Theme.palette.brand)
             setPadding(dp(12f), dp(7f), dp(12f), dp(7f))
-            background = rounded(Theme.palette.brandSoft, Theme.palette.brand, Radius.SM, 1f)
+
             setOnClickListener { confirmBuildIndex() }
         }
         semanticBar.addView(semanticBtn, LayoutParams(0, dp(34f), 1f))
@@ -175,7 +174,7 @@ class SearchPage(context: Context) : LinearLayout(context) {
             gravity = Gravity.CENTER
             setTextColor(Theme.palette.text2)
             setPadding(dp(14f), dp(7f), dp(14f), dp(7f))
-            background = rounded(Theme.palette.panelSunken, Theme.palette.line, Radius.SM, 1f)
+
             visibility = View.GONE
             setOnClickListener { clearFilters() }
         }
@@ -212,7 +211,6 @@ class SearchPage(context: Context) : LinearLayout(context) {
         }
         addView(list, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         buildChips()
-        buildSortRow()
         renderStatus()
     }
 
@@ -281,41 +279,13 @@ class SearchPage(context: Context) : LinearLayout(context) {
                 refresh()
             }
         }
-        addChip("<1MB", sizeMode == 1) {
-            sizeMode = if (sizeMode == 1) 0 else 1
-            buildChips()
-            refresh()
-        }
-        addChip("1–10MB", sizeMode == 2) {
-            sizeMode = if (sizeMode == 2) 0 else 2
-            buildChips()
-            refresh()
-        }
-        addChip(">10MB", sizeMode == 3) {
-            sizeMode = if (sizeMode == 3) 0 else 3
-            buildChips()
-            refresh()
-        }
-        addChip(">100MB", sizeMode == 4) {
-            sizeMode = if (sizeMode == 4) 0 else 4
-            buildChips()
-            refresh()
-        }
-        addChip("7 天内", timeMode == 1) {
-            timeMode = if (timeMode == 1) 0 else 1
-            buildChips()
-            refresh()
-        }
-        addChip("30 天内", timeMode == 2) {
-            timeMode = if (timeMode == 2) 0 else 2
-            buildChips()
-            refresh()
-        }
-        addChip("更早", timeMode == 3) {
-            timeMode = if (timeMode == 3) 0 else 3
-            buildChips()
-            refresh()
-        }
+
+
+
+
+
+
+
         if (semanticAvailable()) {
             addChip("语义", semanticOn) {
                 semanticOn = !semanticOn
@@ -337,7 +307,8 @@ class SearchPage(context: Context) : LinearLayout(context) {
             setPadding(dp(11f), dp(6f), dp(11f), dp(6f))
             setTextColor(if (active) Theme.color.onBrand else Theme.palette.text2)
             background = rounded(if (active) Theme.palette.brand else Theme.palette.panelSunken,
-                    if (active) Theme.palette.brand else Theme.palette.line, Radius.SM, 1f)
+                        if (active) Theme.palette.brand else Theme.palette.line,
+                        999f)
             setOnClickListener { click() }
             // 手指落在 chip 上时也要让上层 SwipePager 放行横向滚动，否则这排滚不动。
             // 注意只能禁到页容器这一层，不能把 HorizontalScrollView 自己也禁掉。
@@ -353,27 +324,61 @@ class SearchPage(context: Context) : LinearLayout(context) {
         parent.addView(tv, lp)
     }
 
-    /** 结果区排序：名称升序 / 大小降序 / 时间降序。 */
-    private fun buildSortRow() {
-        sortRow.removeAllViews()
-        val labels = arrayOf("名称", "大小", "时间")
-        for (i in labels.indices) {
-            addChipTo(sortRow, labels[i], sortMode == i) {
-                if (sortMode == i) return@addChipTo
-                // 重跑检索时保持列表位置，避免「闪一下回到顶部」。
-                keepScrollPos = list.firstVisiblePosition
-                keepScrollTop = list.getChildAt(0)?.top ?: 0
-                sortMode = i
-                buildSortRow()
-                refresh()
+
+    /** P2#8：记录可见项（路径 → 顶部 y），用于重排后做位移。 */
+    private fun captureVisibleTops(): HashMap<String, Int>? {
+        if (hits.size > moveMaxItems) return null
+        val map = HashMap<String, Int>()
+        for (i in 0 until list.childCount) {
+            val pos = list.firstVisiblePosition + i
+            val hit = hits.getOrNull(pos) ?: continue
+            val child = list.getChildAt(i) ?: continue
+            map[hit.path] = child.top
+        }
+        return if (map.isEmpty()) null else map
+    }
+
+    /** P2#8：匹配到的从旧位置滑到新位置（200ms inOutSoft）；新增淡入 + 8dp 上移。 */
+    private fun animateReorder(old: HashMap<String, Int>) {
+        if (hits.size > moveMaxItems) return
+        if (Motion.budget != Motion.Budget.NORMAL) return
+        val d = resources.displayMetrics.density
+        var moved = 0
+        var added = 0
+        for (i in 0 until list.childCount) {
+            val pos = list.firstVisiblePosition + i
+            val hit = hits.getOrNull(pos) ?: continue
+            val child = list.getChildAt(i) ?: continue
+            val before = old[hit.path]
+            if (before == null) {
+                added++
+                child.alpha = 0f
+                child.translationY = 8f * d
+                Motion.tween(MotionDurations.ITEM, Ease::apple, { t ->
+                    child.alpha = t
+                    child.translationY = (1f - t) * 8f * d
+                }, {
+                    child.alpha = 1f
+                    child.translationY = 0f
+                })
+            } else {
+                moved++
+                val dy = (before - child.top).toFloat()
+                if (dy == 0f) continue
+                child.translationY = dy
+                Motion.tween(MotionDurations.ITEM, Ease::apple, { t ->
+                    child.translationY = dy * (1f - t)
+                }, {
+                    child.translationY = 0f
+                })
             }
         }
+        android.util.Log.d("FL-P2",
+                "reorder visible=${list.childCount} moved=$moved added=$added total=${hits.size}")
     }
 
     private fun clearFilters() {
         types.clear()
-        sizeMode = 0
-        timeMode = 0
         buildChips()
         refresh()
     }
@@ -402,25 +407,14 @@ class SearchPage(context: Context) : LinearLayout(context) {
     }
 
     private fun sortHits(list: MutableList<Hit>) {
-        when (sortMode) {
-            0 -> list.sortWith { a, b -> a.name.compareTo(b.name, ignoreCase = true) }
-            1 -> list.sortWith { a, b -> b.size.compareTo(a.size) }
-            else -> list.sortWith { a, b -> b.mtime.compareTo(a.mtime) }
-        }
+        list.sortWith { a, b -> a.name.compareTo(b.name, ignoreCase = true) }
     }
 
     private fun betterThan(name: String, size: Long, mtime: Long, other: Hit): Boolean =
-            when (sortMode) {
-                0 -> name.compareTo(other.name, ignoreCase = true) < 0
-                1 -> size > other.size
-                else -> mtime > other.mtime
-            }
+            name.compareTo(other.name, ignoreCase = true) < 0
 
-    private fun worse(a: Hit, b: Hit): Boolean = when (sortMode) {
-        0 -> a.name.compareTo(b.name, ignoreCase = true) > 0
-        1 -> a.size < b.size
-        else -> a.mtime < b.mtime
-    }
+    private fun worse(a: Hit, b: Hit): Boolean =
+            a.name.compareTo(b.name, ignoreCase = true) > 0
 
     private fun worstIndex(list: List<Hit>): Int {
         var w = 0
@@ -429,7 +423,7 @@ class SearchPage(context: Context) : LinearLayout(context) {
     }
 
     private fun signature(q: String): String =
-            "$q|${types.sorted().joinToString(",")}|$sizeMode|$timeMode|$sortMode|$semanticOn|${store?.count ?: 0}"
+            "$q|${types.sorted().joinToString(",")}|$semanticOn|${store?.count ?: 0}"
 
     private fun dismissImeIfVisible() {
         val imeVisible = ViewCompat.getRootWindowInsets(this)
@@ -447,6 +441,9 @@ class SearchPage(context: Context) : LinearLayout(context) {
             return
         }
         pending?.let { handler.removeCallbacks(it) }
+        // 查询词没变（只是切排序/筛选）才做位移；换关键词时全量重建，不做位移动画。
+        pendingMove = if (q == lastScheduledQuery) captureVisibleTops() else null
+        lastScheduledQuery = q
         inFlightSignature = sig
         val job = Runnable { perform(q) }
         pending = job
@@ -481,7 +478,7 @@ class SearchPage(context: Context) : LinearLayout(context) {
             status.text = if (snapshot == null) "先扫描一次，再搜索" else "还没扫描，先到「空间」页扫描"
             return
         }
-        if (q.isEmpty() && types.isEmpty() && sizeMode == 0 && timeMode == 0) {
+        if (q.isEmpty() && types.isEmpty()) {
             hits = emptyList()
             total = 0
             hasResult = true
@@ -498,8 +495,6 @@ class SearchPage(context: Context) : LinearLayout(context) {
         semanticBar.visibility = View.GONE
         val gen = seq.incrementAndGet()
         val typeSet = HashSet(types)
-        val sm = sizeMode
-        val tm = timeMode
         val rp = rootPath
         val mode = queryMode(q)
         val suffix = suffixOf(q)
@@ -523,16 +518,7 @@ class SearchPage(context: Context) : LinearLayout(context) {
                         }
                     }
                     val size = snapshot.sizeOf(i)
-                    when (sm) {
-                        1 -> if (size >= mb) continue
-                        2 -> if (size < mb || size >= 10 * mb) continue
-                        3 -> if (size < 10 * mb) continue
-                        4 -> if (size < 100 * mb) continue
-                    }
                     val mt = snapshot.mtimeOf(i)
-                    if (tm == 1 && mt < now - 7L * 24 * 3600 * 1000) continue
-                    if (tm == 2 && mt < now - 30L * 24 * 3600 * 1000) continue
-                    if (tm == 3 && mt >= now - 30L * 24 * 3600 * 1000) continue
                     val cat = snapshot.categoryOf(i)
                     if (typeSet.isNotEmpty()) {
                         var ok = false
@@ -573,6 +559,19 @@ class SearchPage(context: Context) : LinearLayout(context) {
                 keepScrollPos = -1
                 if (pos >= 0 && hits.isNotEmpty()) {
                     list.post { list.setSelectionFromTop(pos.coerceAtMost(hits.size - 1), top) }
+                }
+                val move = pendingMove
+                pendingMove = null
+                if (move != null) {
+                    // 等这一轮 layout 真正落位后再算位移，否则量到的是旧坐标。
+                    val vto = list.viewTreeObserver
+                    vto.addOnGlobalLayoutListener(object :
+                            android.view.ViewTreeObserver.OnGlobalLayoutListener {
+                        override fun onGlobalLayout() {
+                            list.viewTreeObserver.removeOnGlobalLayoutListener(this)
+                            animateReorder(move)
+                        }
+                    })
                 }
             }
         }, "FileLens-Search").start()
@@ -714,7 +713,7 @@ class SearchPage(context: Context) : LinearLayout(context) {
         clearBtn.visibility = View.GONE
         if (hits.isEmpty()) {
             val hasKeyword = lastQuery.isNotEmpty()
-            val hasFilter = types.isNotEmpty() || sizeMode != 0 || timeMode != 0
+            val hasFilter = types.isNotEmpty()
             status.text = when {
                 hasKeyword -> {
                     val head = if (queryMode(lastQuery) == QueryMode.NAME) {
@@ -733,7 +732,7 @@ class SearchPage(context: Context) : LinearLayout(context) {
         status.text = if (total > hits.size) {
             "找到 $total 项 · 显示前 ${hits.size} 条，还有 ${total - hits.size} 条，请细化条件"
         } else {
-            "找到 $total 项"
+            "找到 $total 项 · 按名称"
         }
     }
 
@@ -748,7 +747,9 @@ class SearchPage(context: Context) : LinearLayout(context) {
                 orientation = VERTICAL
                 minimumHeight = dp(56f)
                 setPadding(dp(12f), dp(9f), dp(12f), dp(9f))
-                background = rounded(Theme.palette.panel, Theme.palette.line, Radius.SM, 1f)
+                // B2：结果行丢了卡面（只剩文字）。统一走设置页那套：卡面 + 1dp 描边 + 矢量双阴影。
+                // 注意顺序：Shadow.card 会在现有 padding 上再加 6dp 阴影圈，必须放在 setPadding 之后。
+                Shadow.card(this, Theme.palette.panel, Theme.palette.line, Radius.M.toFloat())
             }
             row.addView(TextView(context).apply {
                 text = hit.name
@@ -773,7 +774,7 @@ class SearchPage(context: Context) : LinearLayout(context) {
                 row.alpha = 0f
                 row.translationY = dp(6f).toFloat()
                 row.postDelayed({
-                    Motion.tween(MotionDurations.ITEM, Ease::softOut, { t ->
+                    Motion.tween(MotionDurations.ITEM, Ease::apple, { t ->
                         row.alpha = t
                         row.translationY = (1f - t) * dp(6f).toFloat()
                     })
