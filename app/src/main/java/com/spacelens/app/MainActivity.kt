@@ -1,6 +1,9 @@
 package com.spacelens.app
 
 import android.Manifest
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -8,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
@@ -19,6 +23,7 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -29,6 +34,7 @@ import com.spacelens.app.core.Classifier
 import com.spacelens.app.core.DeletePolicy
 import androidx.core.app.ActivityCompat
 import androidx.core.content.FileProvider
+import androidx.core.view.doOnLayout
 import android.provider.DocumentsContract
 import android.webkit.MimeTypeMap
 import com.spacelens.app.core.Export
@@ -60,7 +66,9 @@ import com.spacelens.app.ui.MemoryPage
 import com.spacelens.app.ui.SamplePickerPage
 import com.spacelens.app.ui.FpsHudView
 import com.spacelens.app.ui.FrameStats
+import com.spacelens.app.ui.Ease
 import com.spacelens.app.ui.Motion
+import com.spacelens.app.ui.MotionDurations
 import com.spacelens.app.ui.MinePage
 import com.spacelens.app.ui.NavRail
 import com.spacelens.app.ui.OverviewPage
@@ -95,6 +103,9 @@ class MainActivity : Activity() {
     private lateinit var root: FrameLayout
     private lateinit var statusScrim: View
     private lateinit var shell: ResponsiveShell
+    private var switching = false
+    /** selectTab 已经为这次切页播过入场；onPageSettled 落位时不再重复播（否则淡入两遍）。 */
+    private var pageEnterPlayed = false
     private lateinit var navRail: NavRail
     private lateinit var detailPane: DetailPane
     private lateinit var fpsHud: FpsHudView
@@ -119,6 +130,12 @@ class MainActivity : Activity() {
     private lateinit var benchOverlay: FrameLayout
     private var treeOrigin: Rect? = null
     private var benchOrigin: Rect? = null
+    /** 树图 / 测速遮罩的形变矩形与圆角（遮罩本地坐标），outline 每帧读它。 */
+    private val treeCurRect = Rect()
+    private var treeCurRadius = 0f
+    private val benchCurRect = Rect()
+    private var benchCurRadius = 0f
+    private val overlayAnims = HashMap<View, ValueAnimator>()
     private var benchRunning = false
 
     private var pendingScan = false
@@ -139,13 +156,6 @@ class MainActivity : Activity() {
     private var detailNode = 0
 
     private val titles = arrayOf("空间", "搜索", "清理", "传输", "设置")
-    private val subtitles = arrayOf(
-            "存储总览 · 空间树",
-            "只搜内存索引 · 不重扫磁盘",
-            "重复文件 · 相似图片 · 删除进回收站",
-            "本机文件互传",
-            "权限 · 回收站",
-    )
 
     @Volatile private var startT0 = 0L
     @Volatile private var startT1 = 0L
@@ -166,8 +176,8 @@ class MainActivity : Activity() {
             Motion.powerSave = false
         }
         applyWindowTheme()
-        buildUi()
         requestHighRefresh()
+        buildUi()
         Thread({ Trash.purgeExpired(this) }, "SpaceLens-TrashExpire").start()
         setContentView(root)
         if (com.spacelens.app.BuildConfig.DEBUG) {
@@ -190,8 +200,20 @@ class MainActivity : Activity() {
                     })
         }
         installInsets()
+        com.spacelens.app.ui.Motion.startSlowFrameWatch()        // P0#1 复测开关：--ez fp true（隔离实验再各加一个子开关）
+        com.spacelens.app.debug.FrameProbe.enabled = intent?.getBooleanExtra("fp", false) == true
+        com.spacelens.app.debug.FrameProbe.opaqueCapsule = intent?.getBooleanExtra("fpOpaque", false) == true
+        com.spacelens.app.debug.FrameProbe.noShadow = intent?.getBooleanExtra("fpNoShadow", false) == true
+        com.spacelens.app.debug.FrameProbe.noIndicator = intent?.getBooleanExtra("fpNoIndicator", false) == true
+        com.spacelens.app.debug.FrameProbe.noPress = intent?.getBooleanExtra("fpNoPress", false) == true
         applyBreakpoint()
         selectTab(0, animate = false)
+        // 主题切换后 recreate()：恢复到切换前所在页签（目前只有设置页会写这个值）。
+        val pending = prefs.pendingTab
+        if (pending in 0..4) {
+            prefs.pendingTab = -1
+            selectTab(pending, animate = false)
+        }
         updateMine()
         updateOverview()
         loadSnapshot()
@@ -229,6 +251,20 @@ class MainActivity : Activity() {
     /** 仅 Debug：adb --es flPage <page> 直接落到目标页，测试脚手架，Release 不生效。 */
     private fun applyDebugIntent() {
         if (!com.spacelens.app.BuildConfig.DEBUG) return
+        if (intent?.getBooleanExtra("flAffinityProbe", false) == true) {
+            Thread({
+                // compileSdk 34 的 android.system.Os 没有公开 sched_setaffinity；
+                // 不用反射/私有 API，因此探针只读内核真实允许列表并明确报 ENOSYS。
+                val line = try {
+                    java.io.File("/proc/self/status").readLines()
+                            .firstOrNull { it.startsWith("Cpus_allowed_list") } ?: "Cpus_allowed_list: <missing>"
+                } catch (t: Throwable) {
+                    "Cpus_allowed_list: <read failed ${t.message}>"
+                }
+                android.util.Log.i("FileLensAffinity",
+                        "set=false errno=ENOSYS(public-api-missing) $line")
+            }, "FileLens-AffinityProbe").start()
+        }
         if (intent?.getBooleanExtra("flMockAi", false) == true) {
             com.spacelens.app.core.ai.AiSettings.save(this,
                     com.spacelens.app.core.ai.AiConfig(
@@ -378,6 +414,18 @@ class MainActivity : Activity() {
         settingsPage.onChat = { showChatPage() }
         settingsPage.onCrashLog = { showCrashLogPage() }
         settingsPage.onClose = { selectTab(if (previousTab in 0..3) previousTab else 0, true) }
+        // 设置二级页的容器形变：overlay 加在 root 上（不是 decorView，不盖状态栏），
+        // 目标矩形用 shell 的可视区（已扣掉状态栏/导航栏），坐标都在 root 坐标系里。
+        settingsPage.transformProvider = {
+            // 统一 root 坐标系：shell.* 与 topBar.bottom 都相对各自父级（shell），
+            // topBar 是 shell 的直接子 View，所以直接相加即可，不再混用屏幕坐标。
+            // 二级页直接顶到顶栏底边（用户 2026-11-30：不留缝，元素整体上移贴着顶栏）。
+            val top = shell.top + topBar.bottom
+            val r = android.graphics.Rect(shell.left, top, shell.right, shell.bottom)
+            android.util.Log.d("FLTransform", "shell=[${shell.left},${shell.top},${shell.right},${shell.bottom}] " +
+                    "topBar.bottom=${topBar.bottom} target=$r root=${root.width}x${root.height}")
+            if (r.width() <= 0 || r.height() <= 0) null else root to r
+        }
         settingsPage.onRequestCamera = {
             ActivityCompat.requestPermissions(this,
                     arrayOf(Manifest.permission.CAMERA), REQ_CAMERA)
@@ -455,6 +503,12 @@ class MainActivity : Activity() {
         treeOverlay = FrameLayout(this).apply {
             visibility = View.GONE
             setBackgroundColor(Theme.palette.bg)
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(treeCurRect, treeCurRadius)
+                }
+            }
         }
         treeOverlay.addView(treePage, FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
@@ -487,6 +541,12 @@ class MainActivity : Activity() {
         benchOverlay = FrameLayout(this).apply {
             visibility = View.GONE
             setBackgroundColor(Theme.palette.bg)
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(benchCurRect, benchCurRadius)
+                }
+            }
         }
         benchOverlay.addView(benchPage, FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
@@ -517,6 +577,7 @@ class MainActivity : Activity() {
 
         topBar.onLongPress = { toggleFpsHud() }
         tabBar.onSelect = { selectTab(it, animate = true) }
+        tabBar.probeWindow = window
         navRail.onSelect = { selectTab(it, animate = true) }
         pager.onProgress = { progress -> tabBar.setSwipeProgress(progress) }
         pager.onPageChanged = { onPageSettled(it) }
@@ -525,7 +586,7 @@ class MainActivity : Activity() {
         overviewPage.onOpenTree = { showTreeOverlay(overviewPage.lastQuickCardRectOnScreen()) }
         overviewPage.onHealth = {
             selectTab(2, animate = true)
-            cleanPage.onShown()
+            cleanPage.onShown(animate = false)
         }
         overviewPage.onBench = { showBenchOverlay(overviewPage.lastQuickCardRectOnScreen()) }
         overviewPage.onSettings = { selectTab(4, animate = true) }
@@ -539,7 +600,8 @@ class MainActivity : Activity() {
         treePage.onAggregateTap = { nodes -> showAggregate(nodes) }
         treePage.onUnavailableView = { name -> toast(name + "将在后续阶段接入") }
         treePage.onRootChanged = { _ -> detailNode = -1; updateDetail() }
-        treePage.onFileTap = { node -> showNodeDetail(node) }
+        // P2-8：树图单击不再弹详情浮层。onFileTap / showNodeDetail 这条已整体断开，
+        // 单击的落点见 TreemapView.onTouchEvent：有子目录→onDrill，叶子→只有 ripple，聚合块→聚合清单。
         treePage.onItemMenu = { node -> showItemMenu(node, true) }
         treePage.onSelectionToggle = { node -> toggleSelection(node) }
         treePage.onCancelSelection = { cancelSelection() }
@@ -613,10 +675,7 @@ class MainActivity : Activity() {
             insets
         }
         root.requestApplyInsets()
-        com.spacelens.app.ui.Motion.scrollLinked(overviewPage.scrollHost,
-                0..(120 * resources.displayMetrics.density).toInt()) { p ->
-            topBar.collapse = p
-        }
+        // 顶栏不再随滚动收缩（恢复 1.6.0 行为）：这里原本的 scrollLinked 接线已整体删除。
     }
 
     private fun applyBreakpoint() {
@@ -635,49 +694,74 @@ class MainActivity : Activity() {
 
     private fun selectTab(index: Int, animate: Boolean) {
         val i = index.coerceIn(0, titles.size - 1)
+        // 点当前页：只关浮层/退二级页，不重跑刷新与入场（否则整页重建闪烁）。
+        if (i == pager.currentPage && i == visibleTab) {
+            hideTreeOverlay()
+            hideBenchOverlay()
+            if (i == 4 && ::settingsPage.isInitialized) settingsPage.goBack()
+            return
+        }
         if (visibleTab >= 0 && i != visibleTab) previousTab = visibleTab
         visibleTab = i
+        com.spacelens.app.ui.Motion.scene = titles.getOrNull(i) ?: ""
         hideTreeOverlay()
         hideBenchOverlay()
-        topBar.collapse = 0f
+        // 顶栏已固定展开（1.6.0 行为），不再重置 collapse。
+        pager.translationY = 0f
         updateTopBar(i)
         shell.setTab(i)
         navRail.setSelected(i.coerceIn(0, 3))
         val animateNow = animate && shell.windowClass != WindowClass.MEDIUM
+        val pagerAnimates = animateNow && pager.currentPage != i
+        switching = pagerAnimates
         pager.setCurrent(i, animateNow)
-        tabBar.setPage(i, animate)
+        // 底栏职责分离：pager 动画期间 progress 只由 onProgress 写，这里只翻离散选中态。
+        tabBar.setPage(i, animate, drivenByPager = pagerAnimates)
+        root.postDelayed({
+            if (!com.spacelens.app.debug.FrameProbe.enabled) return@postDelayed
+            com.spacelens.app.debug.FrameProbe.start(window, tabBar.capsuleWindowRect()) {
+                "prog=%.2f pressA=%.2f".format(
+                        tabBar.probeProgress(), tabBar.probePressAlpha())
+            }
+        }, 0L)
         when (i) {
             0 -> {
                 overviewPage.refreshStorage()
-                overviewPage.onShown()
+                overviewPage.onShown(animate = pagerAnimates)
                 syncScanGate()
             }
             1 -> searchPage.onShown()
-            2 -> cleanPage.onShown()
-            3 -> transferPage.onShown()
-            4 -> settingsPage.refresh()
+            2 -> cleanPage.onShown(animate = pagerAnimates)
+            3 -> transferPage.onShown(animate = pagerAnimates)
+            4 -> settingsPage.onShown(animate = pagerAnimates)
         }
+        pageEnterPlayed = pagerAnimates
         updateDetail()
     }
 
     private fun onPageSettled(index: Int) {
         if (visibleTab >= 0 && index != visibleTab) previousTab = visibleTab
         visibleTab = index
+        switching = false
         updateTopBar(index)
         shell.setTab(index)
         navRail.setSelected(index.coerceIn(0, 3))
         tabBar.finishSwipe(index)
+        // 手势落位时目标页在拖动过程中已经完整显示过，此时再播一次入场（alpha 0→1）
+        // 就是"手指一松整页闪一下"。入场只留给点页签跳转（它在 selectTab 里另有记账）。
+        val enter = !pageEnterPlayed && !pager.lastSettleFromGesture
         when (index) {
             0 -> {
                 overviewPage.refreshStorage()
-                overviewPage.onShown()
+                overviewPage.onShown(animate = enter)
                 syncScanGate()
             }
             1 -> searchPage.onShown()
-            2 -> cleanPage.onShown()
-            3 -> transferPage.onShown()
-            4 -> settingsPage.refresh()
+            2 -> cleanPage.onShown(animate = enter)
+            3 -> transferPage.onShown(animate = enter)
+            4 -> settingsPage.onShown(animate = enter)
         }
+        pageEnterPlayed = false
         updateDetail()
     }
 
@@ -686,14 +770,14 @@ class MainActivity : Activity() {
 
     private fun showSettingsPage() {
         val dialog = android.app.Dialog(this,
-                android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+                com.spacelens.app.R.style.Theme_SpaceLens_Dialog)
         val page = SettingsPage(this)
-        page.onClose = { dialog.dismiss() }
+        page.onClose = { com.spacelens.app.ui.Insets.exitDialog(dialog) }
         page.onTrash = { showTrashPage() }
         page.onCrashLog = { showCrashLogPage() }
         dialog.setContentView(page)
-        dialog.show()
         com.spacelens.app.ui.Insets.applyDialog(dialog, ime = false)
+        dialog.show()
     }
 
 
@@ -702,9 +786,9 @@ class MainActivity : Activity() {
     private fun showPreview(paths: List<String>, start: Int) {
         if (paths.isEmpty()) return
         val dialog = android.app.Dialog(this,
-                android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+                com.spacelens.app.R.style.Theme_SpaceLens_Dialog)
         val page = PreviewPage(this, paths, start)
-        page.onClose = { dialog.dismiss() }
+        page.onClose = { com.spacelens.app.ui.Insets.exitDialog(dialog) }
         page.onRenamed = { oldPath, newPath ->
             val idx = store.indexOfPath(rootPath(), oldPath)
             val newName = File(newPath).name
@@ -727,8 +811,8 @@ class MainActivity : Activity() {
         dialog.setOnDismissListener { previewDialog = null }
         dialog.setContentView(page)
         previewDialog = dialog
-        dialog.show()
         com.spacelens.app.ui.Insets.applyDialog(dialog, ime = false)
+        dialog.show()
     }
 
     // ---------------------------------------------------------------- 1.4.1 原生文件操作
@@ -963,16 +1047,16 @@ class MainActivity : Activity() {
             }
             if (trashDialog == null) {
                 val dialog = android.app.Dialog(this,
-                        android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+                        com.spacelens.app.R.style.Theme_SpaceLens_Dialog)
                 val page = TrashPage(this)
-                page.onClose = { dialog.dismiss() }
+                page.onClose = { com.spacelens.app.ui.Insets.exitDialog(dialog) }
                 dialog.setContentView(page)
                 trashDialog = dialog
                 trashPage = page
             }
             trashPage?.onShown()
-            trashDialog?.show()
             trashDialog?.let { com.spacelens.app.ui.Insets.applyDialog(it) }
+            trashDialog?.show()
         } catch (t: Throwable) {
             android.util.Log.e("FileLensTrash", "open trash failed", t)
             toast("回收站打开失败")
@@ -987,9 +1071,9 @@ class MainActivity : Activity() {
             }
             if (categoryDialog == null) {
                 val dialog = android.app.Dialog(this,
-                        android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+                        com.spacelens.app.R.style.Theme_SpaceLens_Dialog)
                 val page = CategoryPage(this)
-                page.onClose = { dialog.dismiss() }
+                page.onClose = { com.spacelens.app.ui.Insets.exitDialog(dialog) }
                 page.onOpenLocation = { node ->
                     dialog.dismiss()
                     showTreeAt(node)
@@ -1002,8 +1086,8 @@ class MainActivity : Activity() {
             categoryPage?.rootPath = rootPath()
             categoryPage?.tagStore = tagStore
             categoryPage?.onShown()
-            categoryDialog?.show()
             categoryDialog?.let { com.spacelens.app.ui.Insets.applyDialog(it) }
+            categoryDialog?.show()
         } catch (t: Throwable) {
             android.util.Log.e("FileLensTags", "open category failed", t)
             toast("标签分类打开失败")
@@ -1013,26 +1097,26 @@ class MainActivity : Activity() {
     private fun showDesignGallery() {
         if (!com.spacelens.app.BuildConfig.DEBUG) return
         val dialog = android.app.Dialog(this,
-                android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+                com.spacelens.app.R.style.Theme_SpaceLens_Dialog)
         val page = DesignGalleryPage(this)
-        page.onClose = { dialog.dismiss() }
+        page.onClose = { com.spacelens.app.ui.Insets.exitDialog(dialog) }
         dialog.setContentView(page)
         galleryDialog = dialog
-        dialog.show()
         com.spacelens.app.ui.Insets.applyDialog(dialog, ime = false)
+        dialog.show()
     }
 
     private fun showMemoryPage() {        try {
             val dialog = android.app.Dialog(this,
-                    android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+                    com.spacelens.app.R.style.Theme_SpaceLens_Dialog)
             val page = MemoryPage(this)
-            page.onClose = { dialog.dismiss() }
+            page.onClose = { com.spacelens.app.ui.Insets.exitDialog(dialog) }
             page.onPickWorkspace = { pickWorkspace() }
             dialog.setContentView(page)
             memoryDialog = dialog
             memoryPage = page
-            dialog.show()
-        com.spacelens.app.ui.Insets.applyDialog(dialog, ime = false)
+            com.spacelens.app.ui.Insets.applyDialog(dialog, ime = false)
+        dialog.show()
         } catch (t: Throwable) {
             toast("记忆页打开失败")
         }
@@ -1056,16 +1140,16 @@ class MainActivity : Activity() {
                 return
             }
             val dialog = android.app.Dialog(this,
-                    android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+                    com.spacelens.app.R.style.Theme_SpaceLens_Dialog)
             val page = AiChatPage(this)
             page.store = store
             page.rootPath = rootPath()
-            page.onClose = { dialog.dismiss() }
+            page.onClose = { com.spacelens.app.ui.Insets.exitDialog(dialog) }
             dialog.setContentView(page)
             chatDialog = dialog
             chatPage = page
-            dialog.show()
-        com.spacelens.app.ui.Insets.applyDialog(dialog, ime = true)
+            com.spacelens.app.ui.Insets.applyDialog(dialog, ime = true)
+        dialog.show()
         } catch (t: Throwable) {
             toast("AI 对话打开失败")
         }
@@ -1103,9 +1187,9 @@ class MainActivity : Activity() {
                 return
             }
             val dialog = android.app.Dialog(this,
-                    android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+                    com.spacelens.app.R.style.Theme_SpaceLens_Dialog)
             val page = SamplePickerPage(this)
-            page.onClose = { dialog.dismiss() }
+            page.onClose = { com.spacelens.app.ui.Insets.exitDialog(dialog) }
             page.onSessionReady = { session ->
                 dialog.dismiss()
                 showAlbumReview(session)
@@ -1116,8 +1200,8 @@ class MainActivity : Activity() {
             dialog.setContentView(page)
             sampleDialog = dialog
             samplePage = page
-            dialog.show()
-        com.spacelens.app.ui.Insets.applyDialog(dialog, ime = false)
+            com.spacelens.app.ui.Insets.applyDialog(dialog, ime = false)
+        dialog.show()
         } catch (t: Throwable) {
             android.util.Log.e("FileLensAlbum", "open sample picker failed", t)
             toast("相册整理打开失败")
@@ -1127,9 +1211,9 @@ class MainActivity : Activity() {
     private fun showAlbumReview(session: AlbumSession) {
         try {
             val dialog = android.app.Dialog(this,
-                    android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+                    com.spacelens.app.R.style.Theme_SpaceLens_Dialog)
             val page = AlbumReviewPage(this, session)
-            page.onClose = { dialog.dismiss() }
+            page.onClose = { com.spacelens.app.ui.Insets.exitDialog(dialog) }
             page.onTrashRequested = { valid, skipped ->
                 albumPage = page
                 albumPending = { ok ->
@@ -1148,8 +1232,8 @@ class MainActivity : Activity() {
             dialog.setContentView(page)
             albumDialog = dialog
             albumPage = page
-            dialog.show()
-        com.spacelens.app.ui.Insets.applyDialog(dialog, ime = false)
+            com.spacelens.app.ui.Insets.applyDialog(dialog, ime = false)
+        dialog.show()
             if (intent?.getBooleanExtra("flAlbumDemoStates", false) == true) {
                 root.postDelayed({
                     val all = session.groups.flatMap { it.entries }
@@ -1178,9 +1262,9 @@ class MainActivity : Activity() {
             }
             if (crashDialog == null) {
                 val dialog = android.app.Dialog(this,
-                        android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+                        com.spacelens.app.R.style.Theme_SpaceLens_Dialog)
                 val page = CrashLogPage(this)
-                page.onClose = { dialog.dismiss() }
+                page.onClose = { com.spacelens.app.ui.Insets.exitDialog(dialog) }
                 dialog.setContentView(page)
                 dialog.setCancelable(false)
                 // 返回键只处理本页：先退全文，再关页；不能直接退到桌面。
@@ -1219,40 +1303,37 @@ class MainActivity : Activity() {
 
     private fun showTreeOverlay(origin: Rect? = null) {
         if (!::treeOverlay.isInitialized) return
+        overlayAnims.remove(treeOverlay)?.cancel()
         tabBar.visibility = View.GONE
         treePage.setWindowClass()
-        treeOverlay.animate().cancel()
+        treeOrigin = origin
         treeOverlay.visibility = View.VISIBLE
         treeOverlay.bringToFront()
-        treeOrigin = origin
         if (origin == null) {
             treeOverlay.alpha = 1f
-            treeOverlay.scaleX = 1f
-            treeOverlay.scaleY = 1f
+            treePage.alpha = 1f
+            treeOverlay.doOnLayout {
+                treeCurRect.set(0, 0, treeOverlay.width, treeOverlay.height)
+                treeCurRadius = 0f
+                treeOverlay.invalidateOutline()
+            }
             updateDetail()
             return
         }
-        val loc = IntArray(2)
-        treeOverlay.getLocationOnScreen(loc)
+        treePage.alpha = 0f
         treeOverlay.alpha = 0f
-        treeOverlay.scaleX = 0.2f
-        treeOverlay.scaleY = 0.2f
-        treeOverlay.pivotX = (origin.centerX() - loc[0]).toFloat()
-        treeOverlay.pivotY = (origin.centerY() - loc[1]).toFloat()
-        treeOverlay.post {
-            if (treeOverlay.visibility != View.VISIBLE) return@post
-            treeOverlay.animate()
-                    .alpha(1f).scaleX(1f).scaleY(1f)
-                    .setDuration(280L)
-                    .setInterpolator(android.view.animation.PathInterpolator(
-                            0.22f, 0.9f, 0.3f, 1f))
-                    .start()
+        treeOverlay.doOnLayout {
+            if (treeOverlay.visibility != View.VISIBLE || treeOrigin !== origin) return@doOnLayout
+            animateOverlay(treeOverlay, treePage, origin, true, treeCurRect,
+                    { treeCurRadius = it }) { treePage.alpha = 1f }
+            treeOverlay.alpha = 1f
         }
         updateDetail()
     }
 
     private fun hideTreeOverlay() {
         if (!::treeOverlay.isInitialized) return
+        overlayAnims.remove(treeOverlay)?.cancel()
         val origin = treeOrigin
         treeOrigin = null
         if (origin == null) {
@@ -1260,19 +1341,13 @@ class MainActivity : Activity() {
             restoreTabBar()
             return
         }
-        treeOverlay.animate().cancel()
-        treeOverlay.animate()
-                .alpha(0f).scaleX(0.2f).scaleY(0.2f)
-                .setDuration(200L)
-                .setInterpolator(android.view.animation.PathInterpolator(
-                        0.22f, 0.9f, 0.3f, 1f))
-                .withEndAction {
-                    treeOverlay.visibility = View.GONE
-                    treeOverlay.alpha = 1f
-                    treeOverlay.scaleX = 1f
-                    treeOverlay.scaleY = 1f
-                    restoreTabBar()
-                }.start()
+        animateOverlay(treeOverlay, treePage, origin, false, treeCurRect,
+                { treeCurRadius = it }) {
+            treeOverlay.visibility = View.GONE
+            treeOverlay.alpha = 1f
+            treePage.alpha = 1f
+            restoreTabBar()
+        }
     }
 
     private fun restoreTabBar() {
@@ -1286,8 +1361,8 @@ class MainActivity : Activity() {
 
     private fun showBenchOverlay(origin: Rect? = null) {
         if (!::benchOverlay.isInitialized) return
+        overlayAnims.remove(benchOverlay)?.cancel()
         tabBar.visibility = View.GONE
-        benchOverlay.animate().cancel()
         benchOverlay.visibility = View.VISIBLE
         benchOverlay.bringToFront()
         benchOverlay.requestLayout()
@@ -1296,30 +1371,27 @@ class MainActivity : Activity() {
         benchOrigin = origin
         if (origin == null) {
             benchOverlay.alpha = 1f
-            benchOverlay.scaleX = 1f
-            benchOverlay.scaleY = 1f
+            benchPage.alpha = 1f
+            benchOverlay.doOnLayout {
+                benchCurRect.set(0, 0, benchOverlay.width, benchOverlay.height)
+                benchCurRadius = 0f
+                benchOverlay.invalidateOutline()
+            }
             return
         }
-        val loc = IntArray(2)
-        benchOverlay.getLocationOnScreen(loc)
+        benchPage.alpha = 0f
         benchOverlay.alpha = 0f
-        benchOverlay.scaleX = 0.2f
-        benchOverlay.scaleY = 0.2f
-        benchOverlay.pivotX = (origin.centerX() - loc[0]).toFloat()
-        benchOverlay.pivotY = (origin.centerY() - loc[1]).toFloat()
-        benchOverlay.post {
-            if (benchOverlay.visibility != View.VISIBLE) return@post
-            benchOverlay.animate()
-                    .alpha(1f).scaleX(1f).scaleY(1f)
-                    .setDuration(280L)
-                    .setInterpolator(android.view.animation.PathInterpolator(
-                            0.22f, 0.9f, 0.3f, 1f))
-                    .start()
+        benchOverlay.doOnLayout {
+            if (benchOverlay.visibility != View.VISIBLE || benchOrigin !== origin) return@doOnLayout
+            animateOverlay(benchOverlay, benchPage, origin, true, benchCurRect,
+                    { benchCurRadius = it }) { benchPage.alpha = 1f }
+            benchOverlay.alpha = 1f
         }
     }
 
     private fun hideBenchOverlay() {
         if (!::benchOverlay.isInitialized) return
+        overlayAnims.remove(benchOverlay)?.cancel()
         val origin = benchOrigin
         benchOrigin = null
         if (origin == null) {
@@ -1327,19 +1399,86 @@ class MainActivity : Activity() {
             restoreTabBar()
             return
         }
-        benchOverlay.animate().cancel()
-        benchOverlay.animate()
-                .alpha(0f).scaleX(0.2f).scaleY(0.2f)
-                .setDuration(200L)
-                .setInterpolator(android.view.animation.PathInterpolator(
-                        0.22f, 0.9f, 0.3f, 1f))
-                .withEndAction {
-                    benchOverlay.visibility = View.GONE
-                    benchOverlay.alpha = 1f
-                    benchOverlay.scaleX = 1f
-                    benchOverlay.scaleY = 1f
-                    restoreTabBar()
-                }.start()
+        animateOverlay(benchOverlay, benchPage, origin, false, benchCurRect,
+                { benchCurRadius = it }) {
+            benchOverlay.visibility = View.GONE
+            benchOverlay.alpha = 1f
+            benchPage.alpha = 1f
+            restoreTabBar()
+        }
+    }
+
+    /**
+     * 树图 / 测速遮罩的容器形变：矩形从 origin 长到全屏（或反向），内容随进度淡入淡出。
+     * 时长与曲线与设置二级页一致：MotionDurations.PAGE（350ms）+ Ease.inOut。
+     */
+    private fun animateOverlay(
+            overlay: FrameLayout,
+            content: View,
+            origin: Rect,
+            opening: Boolean,
+            curRect: Rect,
+            applyRadius: (Float) -> Unit,
+            onEnd: () -> Unit,
+    ) {
+        if (overlay.width <= 0 || overlay.height <= 0) {
+            onEnd()
+            return
+        }
+        val loc = IntArray(2)
+        overlay.getLocationOnScreen(loc)
+        val local = Rect(origin)
+        local.offset(-loc[0], -loc[1])
+        val full = Rect(0, 0, overlay.width, overlay.height)
+        val r12 = 12f * resources.displayMetrics.density
+        overlayAnims.remove(overlay)?.cancel()
+        // 先落一帧起点，避免首帧 outline 为空
+        if (opening) {
+            lerpRect(local, full, 0f, curRect)
+            applyRadius(r12)
+            content.alpha = 0f
+        } else {
+            lerpRect(full, local, 0f, curRect)
+            applyRadius(0f)
+            content.alpha = 1f
+        }
+        overlay.invalidateOutline()
+        val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = MotionDurations.PAGE.toLong()
+            interpolator = android.view.animation.Interpolator { Ease.inOut(it) }
+            addUpdateListener { a ->
+                val t = a.animatedValue as Float
+                if (opening) {
+                    lerpRect(local, full, t, curRect)
+                    applyRadius(r12 * (1f - t))
+                    content.alpha = ((t - 0.2f) / 0.8f).coerceIn(0f, 1f)
+                } else {
+                    lerpRect(full, local, t, curRect)
+                    applyRadius(r12 * t)
+                    // 关闭：前 20% 把内容淡出，剩余时间缩回 origin
+                    content.alpha = (1f - t / 0.2f).coerceIn(0f, 1f)
+                }
+                overlay.invalidateOutline()
+            }
+        }
+        anim.addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(a: Animator) {
+                if (overlayAnims[overlay] !== a) return
+                overlayAnims.remove(overlay)
+                onEnd()
+            }
+        })
+        overlayAnims[overlay] = anim
+        anim.start()
+    }
+
+    private fun lerpRect(from: Rect, to: Rect, t: Float, out: Rect) {
+        out.set(
+                (from.left + (to.left - from.left) * t).toInt(),
+                (from.top + (to.top - from.top) * t).toInt(),
+                (from.right + (to.right - from.right) * t).toInt(),
+                (from.bottom + (to.bottom - from.bottom) * t).toInt(),
+        )
     }
 
     private fun showTreeAt(node: Int) {
@@ -1385,7 +1524,6 @@ class MainActivity : Activity() {
 
     private fun updateTopBar(index: Int) {
         topBar.title = titles[index]
-        topBar.subtitle = subtitles[index]
     }
 
     // ---------------------------------------------------------------- 权限与扫描
@@ -1794,9 +1932,12 @@ class MainActivity : Activity() {
 
     private fun onTreeNodeLongPress(node: Int) {
         if (node !in 0 until store.count) return
-        enterSelection(node)
         detailNode = node
         if (shell.windowClass != WindowClass.COMPACT) detailPane.showNode(store, node, rootPath())
+        // P2-8：树图长按走「菜单」这一路，和列表长按是同一套（菜单里就有「多选」）。
+        // 之前这里是直接 enterSelection()，等于把重命名 / 移动到 / 打标签 / 新建文件夹 / 删除
+        // 在树图侧全藏掉了，showItemMenu 的「多选」入口也只剩列表能用。
+        showItemMenu(node, allowSelect = true)
     }
 
     private fun onDetailSelect(node: Int) {
@@ -2167,7 +2308,7 @@ class MainActivity : Activity() {
             return
         }
         selectTab(2, animate = true)
-        cleanPage.onShown()
+        cleanPage.onShown(animate = false)
     }
 
     private fun exportAll() {        if (store.count <= 1) {
@@ -2328,6 +2469,8 @@ class MainActivity : Activity() {
     }
 
     private fun updateMine() {
+        // TODO 主线程扫描，待后台化（Trash.entries 会 listFiles + 逐项 canonical/stat；
+        // 本方法有 18 个调用点，都在主线程。本轮只标注，不改执行模型。）
         val permission = when {
             hasAllFilesAccess() -> "所有文件访问"
             prefs.safUri != null -> "指定目录"
@@ -2380,32 +2523,11 @@ class MainActivity : Activity() {
     }
 
     private fun requestHighRefresh() {
-        var chosen = 0f
-        try {
-            val d = if (Build.VERSION.SDK_INT >= 30) display else windowManager.defaultDisplay
-            val modes = d?.supportedModes
-            val best = modes?.maxByOrNull { it.refreshRate }
-            if (best != null && best.refreshRate >= 90f) {
-                val attrs = window.attributes
-                attrs.preferredDisplayModeId = best.modeId
-                window.attributes = attrs
-                chosen = best.refreshRate
-            }
-        } catch (t: Throwable) {
-            // 部分 ROM 不提供模式列表，继续尝试 setFrameRate
+        if (!REQUEST_HIGH_REFRESH) return
+        window.attributes = window.attributes.apply {
+            preferredRefreshRate = 120f
         }
-        if (Build.VERSION.SDK_INT >= 30) {
-            window.decorView.post {
-                try {
-                    // Window.setFrameRate 在 Android 15/16 才有；compileSdk 34 用反射兼容。
-                    val m = window.javaClass.getMethod("setFrameRate",
-                            Float::class.javaPrimitiveType, Int::class.javaPrimitiveType)
-                    m.invoke(window, 120f, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
-                } catch (_: Throwable) {
-                }
-            }
-        }
-        android.util.Log.i("SpaceLens", "highRefresh requested modeHz=$chosen")
+        android.util.Log.i("SpaceLens", "highRefresh preferredRefreshRate=120")
     }
 
     // ---------------------------------------------------------------- 主题与窗口
@@ -2474,6 +2596,9 @@ class MainActivity : Activity() {
             }
             return
         }
+        if (pager.currentPage == 4 && ::settingsPage.isInitialized && settingsPage.goBack()) {
+            return
+        }
         if (pager.currentPage == 4) {
             selectTab(if (previousTab in 0..3) previousTab else 0, animate = true)
             return
@@ -2493,6 +2618,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (::settingsPage.isInitialized) settingsPage.disposeTransform()
         BenchEngine.cancel()
         scanner?.cancel()
         scanner = null
@@ -2511,5 +2637,6 @@ class MainActivity : Activity() {
         private const val REQ_SAF = 1002
         private const val REQ_ALL_FILES = 1003
         private const val REQ_CAMERA = 1004
+        private const val REQUEST_HIGH_REFRESH = true
     }
 }

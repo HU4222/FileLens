@@ -116,7 +116,7 @@ object Dialogs {
         root.alpha = 0f
         root.translationY = 24f * d
         root.post {
-            Motion.tween(MotionDurations.SHEET, Ease::softOut, { t ->
+            Motion.tween(MotionDurations.SHEET, Ease::apple, { t ->
                 root.alpha = t
                 root.translationY = (1f - t) * 24f * d
             })
@@ -396,11 +396,12 @@ object Dialogs {
             typeface = Draw.SANS_MEDIUM
         })
         val input = android.widget.EditText(activity).apply {
+            setPadding((10 * d).toInt(), (10 * d).toInt(), (10 * d).toInt(), (10 * d).toInt())
+            background = Ui.inputBackground(activity)
             hint = "文件名关键字"
             setSingleLine()
             setTextColor(p.text)
             setHintTextColor(p.muted)
-            setPadding(0, (10 * d).toInt(), 0, (10 * d).toInt())
         }
         root.addView(input)
         val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
@@ -539,7 +540,8 @@ object Dialogs {
             setSingleLine()
             setTextColor(p.text)
             setHintTextColor(p.muted)
-            setPadding(0, (10 * d).toInt(), 0, (10 * d).toInt())
+            setPadding((10 * d).toInt(), (10 * d).toInt(), (10 * d).toInt(), (10 * d).toInt())
+            background = Ui.inputBackground(activity)
             setText(initial)
             setSelection(0, initial.length)
         }

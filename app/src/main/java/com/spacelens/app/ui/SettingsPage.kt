@@ -45,13 +45,40 @@ import java.util.Locale
 class SettingsPage(context: Context) : LinearLayout(context) {
 
     var onClose: (() -> Unit)? = null
+        set(value) {
+            field = value
+            closeBtn?.visibility = if (value != null) View.VISIBLE else View.GONE
+        }
+
+    private var closeBtn: TextView? = null
     var onTrash: (() -> Unit)? = null
     var onTags: (() -> Unit)? = null
     var onMemory: (() -> Unit)? = null
     var onChat: (() -> Unit)? = null
     var onCrashLog: (() -> Unit)? = null
     var onRequestCamera: (() -> Unit)? = null
+
+    // 微信式二级入口：主页 5 个入口，点开进二级页；不新建 Activity，栈就在这个对象里。
+    private lateinit var home: LinearLayout
+    /** 二级页与主页的公共容器（形变时页面会被临时搬进 overlay，关闭时搬回这里）。 */
+    private lateinit var body: LinearLayout
+    private lateinit var pagePerms: LinearLayout
+    private lateinit var pageAi: LinearLayout
+    private lateinit var pageAppear: LinearLayout
+    private lateinit var pageDiag: LinearLayout
+    private lateinit var pageOther: LinearLayout
+    private val stack = ArrayDeque<Int>()
+    private val entrySummaries = arrayOfNulls<TextView>(5)
+    private val entryRows = arrayOfNulls<View>(5)
+    /**
+     * 容器形变的宿主：返回 (overlay 的父容器, 整页目标矩形)，坐标都在父容器坐标系里。
+     * 由 MainActivity 提供（root + 扣掉状态栏后的 shell 区域）；为 null 时退回直接切换。
+     */
+    var transformProvider: (() -> Pair<android.view.ViewGroup, android.graphics.Rect>?)? = null
+    private var transform: ContainerTransform? = null
+    private var transformIndex = -1
     private val handler = Handler(Looper.getMainLooper())
+    val scrollHost = ScrollView(context)
     private val rows = ArrayList<Row>()
     private val trashRow = LinearLayout(context)
     private val trashLine = TextView(context)
@@ -90,44 +117,64 @@ class SettingsPage(context: Context) : LinearLayout(context) {
         setBackgroundColor(Theme.palette.bg)
         setPadding(dp(18f), dp(10f), dp(18f), dp(92f))
 
-        val top = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
-        top.addView(TextView(context).apply {
-            text = "设置"
-            textSize = 24f
-            typeface = Draw.SANS_MEDIUM
-            setTextColor(Theme.palette.text)
-        }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        top.addView(TextView(context).apply {
+        body = LinearLayout(context).apply { orientation = VERTICAL }
+        scrollHost.addView(body, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        addView(scrollHost, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+
+        // ---------- 二级入口：主页 5 行 ----------
+        home = LinearLayout(context).apply { orientation = VERTICAL }
+        body.addView(home, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        pagePerms = page()
+        pageAi = page()
+        pageAppear = page()
+        pageDiag = page()
+        pageOther = page()
+        for (p in arrayOf(pagePerms, pageAi, pageAppear, pageDiag, pageOther)) {
+            body.addView(p, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
+
+        // 浮层打开时的关闭按钮（只有 onClose 被设置时可见），放在主页右上角。
+        val homeHeader = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2f), dp(2f), 0, dp(2f))
+        }
+        homeHeader.addView(TextView(context), LayoutParams(0, dp(1f), 1f))
+        val close = TextView(context).apply {
             text = "关闭"
-            textSize = 13f
+            textSize = 12f
             setTextColor(Theme.palette.muted)
-            setPadding(dp(12f), dp(10f), 0, dp(10f))
+            setPadding(dp(10f), dp(6f), dp(2f), dp(6f))
+            visibility = View.GONE
             setOnClickListener { onClose?.invoke() }
-        }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        addView(top, LayoutParams(LayoutParams.MATCH_PARENT, dp(54f)))
+        }
+        closeBtn = close
+        homeHeader.addView(close, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        home.addView(homeHeader, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        addEntry(0, "权限")
+        addEntry(1, "AI 配置")
+        addEntry(2, "外观")
+        addEntry(3, "诊断")
+        addEntry(4, "其他")
 
-        val scroll = ScrollView(context)
-        val body = LinearLayout(context).apply { orientation = VERTICAL }
-        scroll.addView(body, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
-
-        body.addView(section("权限"), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        addPermission(body, "所有文件访问",
+        // 「权限」分组头 + 返回（关闭按钮在主页右上角）。
+        pageHead(pagePerms, "权限")
+        addPermission(pagePerms, "所有文件访问",
                 "用来扫描和整理手机里的文件。\n没有它只能看到系统允许的少部分目录。",
                 { allFiles() }, { openAllFiles() })
-        addPermission(body, "使用情况访问",
+        addPermission(pagePerms, "使用情况访问",
                 "用来读取每个应用占了多少空间。\n这是系统级权限，只能在系统设置里开。",
                 { AppStats.hasUsageAccess(context) }, { openUsage() })
-        addPermission(body, "通知",
+        addPermission(pagePerms, "通知",
                 "传输服务在后台运行时需要一条常驻通知，\n没有它服务会被系统杀掉。",
                 { notifications() }, { openNotifications() })
-        addPermission(body, "相机",
+        addPermission(pagePerms, "相机",
                 "扫码连接电脑时要用。",
                 { camera() }, { requestCamera() })
 
-        buildAiSection(body)
+        buildAiSection(pageAi)
 
-        body.addView(section("诊断"), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        pageHead(pageDiag, "诊断")
         val diagRow = LinearLayout(context).apply {
             orientation = VERTICAL
             isClickable = true
@@ -155,9 +202,43 @@ class SettingsPage(context: Context) : LinearLayout(context) {
             setTextColor(Theme.palette.muted)
             setPadding(0, dp(5f), 0, 0)
         }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        body.addView(diagRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        pageDiag.addView(diagRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
-        body.addView(section("其他"), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        // 外观：跟随系统 / 浅色 / 深色（切换后 recreate，回到设置页）
+        pageHead(pageAppear, "外观")
+        val themeRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            setPadding(dp(6f), dp(6f), dp(6f), dp(6f))
+        }
+        val act = context as? android.app.Activity
+        val curMode = act?.let { com.spacelens.app.data.Prefs(it).themeMode } ?: ThemeMode.SYSTEM
+        for (m in arrayOf(ThemeMode.SYSTEM, ThemeMode.LIGHT, ThemeMode.DARK)) {
+            val on = m == curMode
+            val chip = TextView(context).apply {
+                text = m.label
+                textSize = 12f
+                gravity = Gravity.CENTER
+                setPadding(dp(10f), dp(9f), dp(10f), dp(9f))
+                setTextColor(if (on) Theme.color.onBrand else Theme.palette.text2)
+                background = rounded(
+                        if (on) Theme.palette.brand else Theme.palette.panelSunken,
+                        if (on) Theme.palette.brand else Theme.palette.line, Radius.PILL)
+                setOnClickListener {
+                    val a = context as? android.app.Activity ?: return@setOnClickListener
+                    val prefs = com.spacelens.app.data.Prefs(a)
+                    if (prefs.themeMode == m) return@setOnClickListener
+                    prefs.themeMode = m
+                    prefs.pendingTab = 4
+                    Theme.setMode(a, m)
+                    a.recreate()
+                }
+            }
+            themeRow.addView(chip, LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6f) })
+        }
+        pageAppear.addView(themeRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        pageHead(pageOther, "其他")
         trashRow.apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -194,7 +275,7 @@ class SettingsPage(context: Context) : LinearLayout(context) {
             setTextColor(Theme.palette.brand)
             setPadding(dp(8f), 0, 0, 0)
         }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        body.addView(trashRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        pageOther.addView(trashRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         val tagsRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
@@ -218,7 +299,7 @@ class SettingsPage(context: Context) : LinearLayout(context) {
         }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         val tagsLp = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
         tagsLp.topMargin = dp(8f)
-        body.addView(tagsRow, tagsLp)
+        pageOther.addView(tagsRow, tagsLp)
 
         val memoryRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
@@ -241,7 +322,7 @@ class SettingsPage(context: Context) : LinearLayout(context) {
         }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         val memoryLp = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
         memoryLp.topMargin = dp(8f)
-        body.addView(memoryRow, memoryLp)
+        pageOther.addView(memoryRow, memoryLp)
 
         val chatRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
@@ -264,9 +345,9 @@ class SettingsPage(context: Context) : LinearLayout(context) {
         }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         val chatLp = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
         chatLp.topMargin = dp(8f)
-        body.addView(chatRow, chatLp)
+        pageOther.addView(chatRow, chatLp)
 
-        body.addView(TextView(context).apply {
+        pageOther.addView(TextView(context).apply {
             text = "FileLens ${BuildConfig.VERSION_NAME} · HU4222"
             textSize = 11f
             gravity = Gravity.CENTER
@@ -275,6 +356,180 @@ class SettingsPage(context: Context) : LinearLayout(context) {
         }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         refresh()
+    }
+
+    // ------------------------------------------------------------ 二级入口
+
+    /** 一个二级页容器：只装内容，页首由 [pageHead] 铺「分组标题 + ← 返回」。 */
+    private fun page(): LinearLayout = LinearLayout(context).apply {
+        orientation = VERTICAL
+        visibility = GONE
+    }
+
+    /**
+     * 二级页页首：**分组标题在上，「← 返回」胶囊紧随其下**（原来返回独占页首）。
+     *
+     * 顶部不留白：标题直接贴着顶栏底边，下面所有卡片跟着一起上移（用户 2026-11-30 要求）。
+     */
+    private fun pageHead(parent: LinearLayout, title: String) {
+        parent.addView(section(title).apply {
+            setPadding(dp(2f), 0, 0, dp(4f))
+        }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        val back = TextView(context).apply {
+            text = "← 返回"
+            textSize = 13f
+            setTextColor(Theme.palette.brand)
+            background = rounded(Theme.palette.panelSunken, Theme.palette.line, Radius.PILL)
+            setPadding(dp(10f), dp(6f), dp(12f), dp(6f))
+            setIncludeFontPadding(false)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { goBack() }
+        }
+        val lp = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
+        lp.topMargin = dp(6f)
+        lp.bottomMargin = dp(8f)
+        parent.addView(back, lp)
+    }
+
+    /** 主页的一行：标题 + 右侧摘要 + 箭头，点开进二级页。 */
+    private fun addEntry(index: Int, title: String) {
+        val row = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(14f), dp(16f), dp(12f), dp(16f))
+            background = rounded(Theme.palette.panel, Theme.palette.line, 12f)
+            setOnClickListener { openPage(index) }
+        }
+        row.addView(TextView(context).apply {
+            text = title
+            textSize = 15f
+            setTextColor(Theme.palette.text)
+        }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        val sum = TextView(context).apply {
+            textSize = 12f
+            setTextColor(Theme.palette.muted)
+        }
+        entrySummaries[index] = sum
+        row.addView(sum, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        row.addView(TextView(context).apply {
+            text = "›"
+            textSize = 15f
+            setTextColor(Theme.palette.muted)
+            setPadding(dp(6f), 0, 0, 0)
+        }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        val lp = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+        lp.topMargin = dp(8f)
+        home.addView(row, lp)
+        entryRows[index] = row
+    }
+
+    private fun pageFor(index: Int): LinearLayout = when (index) {
+        0 -> pagePerms
+        1 -> pageAi
+        2 -> pageAppear
+        3 -> pageDiag
+        else -> pageOther
+    }
+
+    private val allPages: Array<LinearLayout>
+        get() = arrayOf(pagePerms, pageAi, pageAppear, pageDiag, pageOther)
+
+    /**
+     * 打开二级页：走容器形变（行矩形 → 整页），内容在后半程淡入。
+     * 形变进行中忽略点击；`Motion.budget == OFF` 或没有宿主时直接切换，不建 overlay。
+     */
+    fun openPage(index: Int) {
+        if (index !in 0..4) {
+            android.util.Log.d("FLOpen", "reject index=$index")
+            return
+        }
+        if (transform != null) {                            // 形变中忽略
+            android.util.Log.d("FLOpen", "reject transform busy")
+            return
+        }
+        val page = pageFor(index)
+        val row = entryRows[index]
+        val hostInfo = transformProvider?.invoke()
+        if (row == null || hostInfo == null || Motion.animationScale(this) <= 0f) {
+            android.util.Log.d("FLOpen", "fallback row=${row != null} host=${hostInfo != null} scale=${Motion.animationScale(this)}")
+            // 直接切换（budget OFF / 无宿主）：不播形变、不建 overlay
+            if (stack.isEmpty()) home.visibility = GONE
+            allPages.forEach { it.visibility = GONE }
+            page.visibility = VISIBLE
+            stack.addLast(index)
+            scrollHost.scrollTo(0, 0)
+            return
+        }
+        val (host, target) = hostInfo
+        val loc = IntArray(2)
+        row.getLocationInWindow(loc)
+        if (row.width <= 0 || row.height <= 0) {
+            android.util.Log.d("FLOpen", "reject rect w=${row.width} h=${row.height} vis=${row.visibility}")
+            return
+        }
+        val screen = android.graphics.Rect(loc[0], loc[1], loc[0] + row.width, loc[1] + row.height)
+        android.util.Log.d("FLOpen", "open index=$index rect=$screen")
+        val off = IntArray(2)
+        host.getLocationOnScreen(off)
+        val fromHost = android.graphics.Rect(
+                screen.left - off[0], screen.top - off[1],
+                screen.right - off[0], screen.bottom - off[1])
+        // 内容搬家：先摘出 body，交给 overlay 的全屏容器；关闭时再放回原位。
+        if (page.parent === body) body.removeView(page)
+        home.visibility = GONE
+        allPages.forEach { if (it !== page) it.visibility = GONE }
+        page.visibility = VISIBLE
+        stack.addLast(index)
+        transformIndex = index
+        transform = ContainerTransform(
+                host = host,
+                target = target,
+                from = fromHost,
+                onShown = { /* 到位：内容容器已解禁滚动 */ },
+                onClosed = { settleBackAfterTransform() },
+        ).also { it.open(page) }
+    }
+
+    /** 系统返回键先问这里：有二级页就退一层，返回 true。 */
+    fun goBack(): Boolean {
+        if (stack.isEmpty()) return false
+        val t = transform
+        if (t != null) {
+            // 形变中按返回：从当前 progress 反向收回（不重置端点、不等它演完）
+            t.close()
+            return true
+        }
+        pageFor(stack.removeLast()).visibility = GONE
+        val back = if (stack.isEmpty()) home else pageFor(stack.last())
+        back.visibility = VISIBLE
+        scrollHost.scrollTo(0, 0)
+        return true
+    }
+
+    /** 形变收回结束：把页面放回 body 原位、恢复主页可见、出栈。 */
+    private fun settleBackAfterTransform() {
+        val idx = transformIndex.coerceIn(0, 4)
+        val page = pageFor(idx)
+        (page.parent as? android.view.ViewGroup)?.removeView(page)
+        if (page.parent == null) {
+            page.visibility = GONE
+            body.addView(page, idx + 1, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
+        if (stack.isNotEmpty()) stack.removeLast()
+        if (stack.isEmpty()) home.visibility = VISIBLE
+        scrollHost.scrollTo(0, 0)
+        transform = null
+        transformIndex = -1
+    }
+
+    /** 页面销毁兜底：不播动画，直接摘掉 overlay，避免泄漏。 */
+    fun disposeTransform() {
+        transform?.dispose()
+        transform = null
+        transformIndex = -1
     }
 
     // ------------------------------------------------------------ AI 配置
@@ -289,7 +544,7 @@ class SettingsPage(context: Context) : LinearLayout(context) {
         aiEnabled = cfg.enabled
         aiLocalOnly = cfg.localOnly
 
-        parent.addView(section("AI 配置"), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        pageHead(parent, "AI 配置")
 
         val master = card()
         val masterHead = LinearLayout(context).apply {
@@ -505,7 +760,7 @@ class SettingsPage(context: Context) : LinearLayout(context) {
     private fun card(): LinearLayout = LinearLayout(context).apply {
         orientation = VERTICAL
         setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
-        background = rounded(Theme.palette.panel, Theme.palette.line, 12f)
+        Shadow.card(this, Theme.palette.panel, Theme.palette.line, Radius.SM)
     }
 
     private fun cardLp(): LayoutParams = LayoutParams(
@@ -546,8 +801,8 @@ class SettingsPage(context: Context) : LinearLayout(context) {
         setSingleLine(true)
         inputType = input
         imeOptions = EditorInfo.IME_ACTION_DONE
-        setPadding(dp(10f), 0, dp(10f), 0)
-        background = rounded(Theme.palette.panelSunken, Theme.palette.line, 10f)
+        setPadding(dp(10f), dp(10f), dp(10f), dp(10f))
+        background = Ui.inputBackground(context)
         minHeight = dp(44f)
         setOnEditorActionListener { _, _, _ ->
             clearFocus()
@@ -876,7 +1131,7 @@ class SettingsPage(context: Context) : LinearLayout(context) {
         val card = LinearLayout(context).apply {
             orientation = VERTICAL
             setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
-            background = rounded(Theme.palette.panel, Theme.palette.line, 12f)
+            Shadow.card(this, Theme.palette.panel, Theme.palette.line, Radius.SM)
         }
         val head = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
         head.addView(TextView(context).apply {
@@ -905,6 +1160,12 @@ class SettingsPage(context: Context) : LinearLayout(context) {
         rows.add(Row(action, check, open))
     }
 
+    /** 每次进入设置页：刷新摘要 + 内容容器渐入（alpha 0→1 + 8dp 上移，300ms softOut）。 */
+    fun onShown(animate: Boolean = true) {
+        refresh()
+        if (animate) Motion.enter(scrollHost)
+    }
+
     fun refresh() {
         for (row in rows) {
             val yes = row.check()
@@ -915,7 +1176,26 @@ class SettingsPage(context: Context) : LinearLayout(context) {
         val bytes = items.sumOf { it.size }
         trashLine.text = "回收站 · ${items.size} 项 · " +
                 android.text.format.Formatter.formatFileSize(context, bytes)
-        crashLine.text = "崩溃日志 · ${CrashLog.count(context)} 份"
+        val crashes = CrashLog.count(context)
+        crashLine.text = "崩溃日志 · $crashes 份"
+        refreshEntrySummaries(crashes)
+    }
+
+    /** 主页 5 行的右侧摘要：权限数量 / AI 开关 / 主题 / 崩溃日志 / 版本。 */
+    private fun refreshEntrySummaries(crashes: Int) {
+        val granted = rows.count { runCatching { it.check() }.getOrDefault(false) }
+        entrySummaries[0]?.text = if (granted >= rows.size) "已授权 $granted 项"
+                else "已授权 $granted / ${rows.size} 项"
+        val cfg = runCatching { AiSettings.load(context) }.getOrNull()
+        entrySummaries[1]?.text = when {
+            cfg == null -> "—"
+            !cfg.enabled -> "已关闭"
+            runCatching { KeyVault(context).apiKey }.getOrNull().isNullOrEmpty() -> "未配置 Key"
+            else -> "已配置"
+        }
+        entrySummaries[2]?.text = Theme.mode.label
+        entrySummaries[3]?.text = "崩溃日志 $crashes 份"
+        entrySummaries[4]?.text = BuildConfig.VERSION_NAME
     }
 
     override fun onAttachedToWindow() {

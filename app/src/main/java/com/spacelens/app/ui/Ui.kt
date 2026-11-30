@@ -22,12 +22,26 @@ object Ui {
     enum class Style { PRIMARY, SECONDARY, DANGER }
     enum class StateVariant { NO_DATA, NO_RESULT, ERROR }
 
+    /** 输入框背景：聚焦时 brand 描边，其余 line 描边，全站 EditText 统一使用。 */
+    fun inputBackground(context: Context): android.graphics.drawable.Drawable {
+        val d = context.resources.displayMetrics.density
+        fun shape(stroke: Int) = GradientDrawable().apply {
+            cornerRadius = 12f * d
+            setColor(Theme.palette.panelSunken)
+            setStroke((1f * d).toInt().coerceAtLeast(1), stroke)
+        }
+        return android.graphics.drawable.StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), shape(Theme.palette.brand))
+            addState(intArrayOf(), shape(Theme.palette.line))
+        }
+    }
+
     fun card(parent: ViewGroup): LinearLayout {
         val card = LinearLayout(parent.context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(Space.m), dp(Space.m), dp(Space.m), dp(Space.m))
-            background = Shadow.rest()
-            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+            Shadow.card(this, Theme.palette.panel, Theme.palette.line, Radius.L.toFloat())
+            // 矢量双层阴影（环境 6dp/alpha 5 + 接触 2dp/alpha 9），硬件加速可用，不开软件层。
         }
         parent.addView(card, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))

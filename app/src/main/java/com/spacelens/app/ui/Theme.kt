@@ -10,6 +10,7 @@ import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
+import android.view.View
 
 /** 深浅主题模式。持久化在 SharedPreferences。 */
 enum class ThemeMode(val stored: Int, val label: String) {
@@ -88,75 +89,62 @@ object Type {
 }
 
 /**
- * 双层软阴影；深色主题改为顶部亮边 + 半透明描边。
- * 只在 Ui.card 这类新组件里使用，不迁移旧卡片。
+ * 卡片背景：卡面 + 1dp 描边 + 两层矢量阴影，阴影层与 Canvas 卡片共用 [Draw.softShadow]。
+ * 深色主题阴影几乎不可见，改为顶部 1px 亮边制造分层。
  */
 object Shadow {
-    fun rest(): Drawable = ShadowDrawable(float = false)
-    fun float(): Drawable = ShadowDrawable(float = true)
+    fun rest(): Drawable = ShadowDrawable(null, null, Radius.L.toFloat())
+    fun float(): Drawable = ShadowDrawable(null, null, Radius.L.toFloat())
+
+    /**
+     * 页面卡片入口：卡面 + 1dp 描边 + 两层矢量阴影。
+     * View 的背景只能画在自己的包围盒内（硬件加速会裁掉盒外绘制，实测），
+     * 所以卡面按 [Draw.SHADOW_AMBIENT_DP] 内缩，同时把 padding 加上同样的值，
+     * 文字位置与内缩前完全一致，阴影落在内缩出来的那一圈里。
+     */
+    fun card(view: View, fill: Int, line: Int, radiusDp: Float) {
+        val add = (Draw.SHADOW_AMBIENT_DP * view.resources.displayMetrics.density).toInt()
+        view.setPadding(view.paddingLeft + add, view.paddingTop + add,
+                view.paddingRight + add, view.paddingBottom + add)
+        view.background = ShadowDrawable(fill, line, radiusDp)
+    }
 }
 
-private class ShadowDrawable(private val float: Boolean) : Drawable() {
+private class ShadowDrawable(
+        private val fillColor: Int?,
+        private val lineColor: Int?,
+        private val radiusDp: Float,
+) : Drawable() {
 
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rect = RectF()
 
     override fun draw(canvas: Canvas) {
         val p = Theme.palette
-        val d = 1f
-        rect.set(bounds.left + d, bounds.top + d, bounds.right - d, bounds.bottom - d)
-        val radius = radiusPx()
+        val d = Resources.getSystem().displayMetrics.density
+        val radius = radiusDp * d
+        val inset = Draw.SHADOW_AMBIENT_DP * d
+        // 卡面内缩 6dp，阴影层（外扩 6dp/2dp）正好落在内缩出来的一圈里，不会被裁掉。
+        rect.set(bounds.left + inset, bounds.top + inset,
+                bounds.right - inset, bounds.bottom - inset)
+        Draw.softShadow(canvas, rect, radius, d)
+        canvas.drawRoundRect(rect, radius, radius, Draw.fill(fillColor ?: p.panel))
+        val strokeInset = 0.5f * d
+        val r = RectF(rect.left + strokeInset, rect.top + strokeInset,
+                rect.right - strokeInset, rect.bottom - strokeInset)
+        canvas.drawRoundRect(r, radius - strokeInset, radius - strokeInset,
+                Draw.stroke(lineColor ?: p.line, d))
         if (p.dark) {
-            paint.clearShadowLayer()
-            paint.style = Paint.Style.FILL
-            paint.color = p.panel
-            canvas.drawRoundRect(rect, radius, radius, paint)
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = strokePx()
-            paint.color = p.line
-            canvas.drawRoundRect(rect, radius, radius, paint)
-            paint.style = Paint.Style.FILL
-            paint.color = Theme.alpha(p.text, 26)
-            canvas.drawRect(rect.left + radius, rect.top, rect.right - radius,
-                    rect.top + strokePx(), paint)
-        } else {
-            paint.style = Paint.Style.FILL
-            paint.color = p.panel
-            if (float) {
-                paint.setShadowLayer(blurPx(6f), 0f, offsetPx(2f), Theme.alpha(Theme.color.shadow, 15))
-                canvas.drawRoundRect(rect, radius, radius, paint)
-                paint.setShadowLayer(blurPx(32f), 0f, offsetPx(12f), Theme.alpha(Theme.color.shadow, 26))
-                canvas.drawRoundRect(rect, radius, radius, paint)
-            } else {
-                paint.setShadowLayer(blurPx(2f), 0f, offsetPx(1f), Theme.alpha(Theme.color.shadow, 10))
-                canvas.drawRoundRect(rect, radius, radius, paint)
-                paint.setShadowLayer(blurPx(16f), 0f, offsetPx(6f), Theme.alpha(Theme.color.shadow, 15))
-                canvas.drawRoundRect(rect, radius, radius, paint)
-            }
-            paint.clearShadowLayer()
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = strokePx()
-            paint.color = p.line
-            canvas.drawRoundRect(rect, radius, radius, paint)
+            canvas.drawRect(rect.left + radius, rect.top, rect.right - radius, rect.top + d,
+                    Draw.fill(Theme.alpha(p.text, 26)))
         }
     }
 
-    override fun setAlpha(alpha: Int) {
-        paint.alpha = alpha
-    }
+    override fun setAlpha(alpha: Int) = Unit
 
-    override fun setColorFilter(colorFilter: ColorFilter?) {
-        paint.colorFilter = colorFilter
-    }
+    override fun setColorFilter(colorFilter: ColorFilter?) = Unit
 
     @Deprecated("Deprecated in Java")
     override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
-
-    private fun radiusPx(): Float = Radius.L * density()
-    private fun strokePx(): Float = density()
-    private fun density(): Float = Resources.getSystem().displayMetrics.density
-    private fun blurPx(dp: Float): Float = dp * density()
-    private fun offsetPx(dp: Float): Float = dp * density()
 }
 
 object Theme {

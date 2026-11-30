@@ -12,4 +12,15 @@
         <item name="android:windowActionModeOverlay">true</item>
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
     </style>
+
+    <!-- 全屏 Dialog 统一主题：底色跟页面一致，避免用 Theme_Black 时先闪一帧黑/浅色。 -->
+    <style name="Theme.SpaceLens.Dialog" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/sl_window_bg</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+        <item name="android:colorAccent">@color/sl_brand</item>
+    </style>
 </resources>
